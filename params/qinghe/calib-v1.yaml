@@ -1,0 +1,80 @@
+version: calib-v1
+model_version: xaj-v2-linear-reservoir
+source: 青河流域数据包-学生版/params_initial.csv; 率定事件见 calibration.events
+params:
+  K: 0.755035
+  WUM: 24.56117
+  WLM: 58.705825
+  WDM: 21.409754
+  C: 0.106619
+  B: 0.348699
+  IM: 0.001122
+  SM: 18.089854
+  EX: 1.915296
+  KI: 0.172276
+  KG: 0.162773
+  CS: 0.624642
+  CI: 0.554818
+  CG: 0.951989
+  KE: 13.511967
+  X: 0.164046
+ranges:
+  K:
+  - 0.7
+  - 1.1
+  WUM:
+  - 10.0
+  - 25.0
+  WLM:
+  - 50.0
+  - 90.0
+  WDM:
+  - 10.0
+  - 40.0
+  C:
+  - 0.1
+  - 0.2
+  B:
+  - 0.1
+  - 0.5
+  IM:
+  - 0.0
+  - 0.05
+  SM:
+  - 15.0
+  - 40.0
+  EX:
+  - 0.5
+  - 2.0
+  KI:
+  - 0.1
+  - 0.4
+  KG:
+  - 0.05
+  - 0.25
+  CS:
+  - 0.4
+  - 0.8
+  CI:
+  - 0.5
+  - 0.9
+  CG:
+  - 0.9
+  - 0.99
+  KE:
+  - 6.0
+  - 18.0
+  X:
+  - 0.0
+  - 0.4
+calibration:
+  events:
+  - event1
+  - event2
+  - event3
+  algorithm: differential_evolution
+  seed: 42
+  dc:
+    event1: 0.999738
+    event2: 0.998388
+    event3: 0.99973

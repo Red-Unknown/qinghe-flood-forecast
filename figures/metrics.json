@@ -1,0 +1,29 @@
+{
+  "params_sha256": "23a2b1741985e0d6c8626b80ec839b2add0594eb31ea723c8d43797d23d97249",
+  "events": {
+    "event1": {
+      "dc": 0.999738,
+      "rmse": 1.215545,
+      "peak_error_pct": -1.402251,
+      "peak_time_error_steps": 0.0
+    },
+    "event2": {
+      "dc": 0.998388,
+      "rmse": 9.158683,
+      "peak_error_pct": 1.912929,
+      "peak_time_error_steps": 0.0
+    },
+    "event3": {
+      "dc": 0.99973,
+      "rmse": 3.012485,
+      "peak_error_pct": 0.543354,
+      "peak_time_error_steps": 0.0
+    },
+    "event4": {
+      "dc": 0.999053,
+      "rmse": 3.502482,
+      "peak_error_pct": 1.640094,
+      "peak_time_error_steps": 1.0
+    }
+  }
+}
