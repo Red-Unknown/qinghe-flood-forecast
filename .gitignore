@@ -1,0 +1,23 @@
+# CodeGraph local index (never commit)
+.codegraph/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+.venv/
+venv/
+
+# Runtime artifacts
+data/db/
+data/snapshots/
+data/exports/
+data/schemes/
+figures/*.png
+figures/*.svg
+
+# OS
+.DS_Store
+Thumbs.db

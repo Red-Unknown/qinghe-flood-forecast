@@ -1,0 +1,23 @@
+# 模型机制与工程质量参数
+mechanics:
+  water_balance_tol: 1.0e-6   # 水量平衡断言相对容差
+  balance_floor: 1.0          # max(P, 1.0) 中的下限，单位 mm
+  qi_qg_min: 0.0              # 出流非负下限
+  thiessen_atol: 0.2          # 面雨量重算与给定列交叉一致性容差 (mm)
+
+qc:
+  missing_marks: [-999, -999.0]
+  require_monotonic: true
+  require_strict_6h: true
+  timezone: "+08:00"
+  interpolation:
+    enabled: true
+    max_consecutive_steps: 2   # 仅短时缺测插补，超过则拒绝
+
+runtime:
+  db_path: "data/db/qinghe.db"
+  snapshot_root: "data/snapshots"
+  export_root: "data/exports"
+  figures_root: "figures"
+  sign_key_env: "QINGHE_SIGN_KEY"
+  default_sign_key: "qinghe-local-dev-key"   # 仅本地开发；生产必须由环境变量覆盖

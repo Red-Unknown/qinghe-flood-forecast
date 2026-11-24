@@ -1,0 +1,19 @@
+[project]
+name = "qinghe-flood-forecast"
+version = "1.0.0"
+description = "Qinghe basin flood forecasting system - XAJ engine, calibration, and forecast service"
+requires-python = ">=3.11"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+"青河流域数据包-学生版/*" = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

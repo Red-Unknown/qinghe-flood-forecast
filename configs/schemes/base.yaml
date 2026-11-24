@@ -1,0 +1,6 @@
+scheme_id: base
+name: "青河基线方案"
+model_version: "xaj-v2-linear-reservoir"
+param_version: "params/qinghe/initial.yaml"
+basin_config: "configs/basin.yaml"
+description: "数据包初始参数方案；率定完成后请使用 calib-v1"

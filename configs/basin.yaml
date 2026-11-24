@@ -1,0 +1,31 @@
+# 青河流域基础配置 —— 所有流域特征外置，核心计算代码零硬编码
+basin:
+  name: "青河流域（虚拟教学流域）"
+  area_km2: 2000.0
+  dt_h: 6.0
+  # U = F / (3.6 * dt) = 92.592592...；basin_info.csv 中 92.6 为显示取整
+  outlet: "青河水文站"
+  stations: [青岭, 石林, 溪口, 龙潭, 白沙, 梅溪]
+  thiessen_weights:
+    青岭: 0.22
+    石林: 0.18
+    溪口: 0.15
+    龙潭: 0.17
+    白沙: 0.13
+    梅溪: 0.15
+  evap_diurnal: [0.15, 0.35, 0.35, 0.15]
+
+data_source:
+  root: "青河流域数据包-学生版"
+  encoding: "utf-8-sig"
+  basin_info: "basin_info.csv"
+  params_initial: "params_initial.csv"
+  events_index: "events_index.csv"
+  events_dir: "events"
+  # 率定/检验事件白名单：calibration 之外的一切事件均不得进入目标函数
+  calibration: [event1, event2, event3]
+  validation: [event4]
+
+business:
+  warning_flow: 500.0      # 警戒流量 m³/s（防汛特征值.csv）
+  guarantee_flow: 900.0    # 保证流量 m³/s
