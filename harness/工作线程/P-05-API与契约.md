@@ -2,7 +2,7 @@
 
 ## 元信息
 
-- 状态：暂缓
+- 状态：完成
 - 负责人：集成方
 - 创建日期：2026-11-24
 - 最近核对：2026-11-24
@@ -33,6 +33,8 @@
 |---|---|---|---|
 | 工作区初始仅有数据包目录 | 文件系统 | git status | 2026-11-24 |
 | Harness 守门可用 | harness/check_workbench.py | 退出码 0 | 2026-11-24 |
+
+| 14 业务路由；openapi.yaml 12 路径/14 操作与 app.openapi() 对齐；异步编号缺陷已修复 | src/api/app.py, docs/openapi.yaml | scripts/check_openapi.py exit 0 | 2026-11-24 |
 
 ## 活动 W
 
