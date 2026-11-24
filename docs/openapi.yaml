@@ -1,0 +1,666 @@
+openapi: 3.0.3
+info:
+  title: 青河流域洪水预报系统 API
+  version: 1.0.0
+  description: |
+    青河流域洪水预报系统对外 REST 接口。契约来源：src/service/api_contract.md。
+    开发期 CORS 允许所有来源，生产部署前应收紧 allow_origins。
+servers:
+  - url: http://localhost:8000
+    description: 本地开发服务器
+tags:
+  - name: health
+    description: 健康检查
+  - name: ingestion
+    description: 场次数据摄取与质控
+  - name: forecasts
+    description: 预报创建、查询、过程线与签发/重放
+  - name: schemes
+    description: 预报方案管理
+  - name: audit
+    description: 审计日志
+
+paths:
+  /health:
+    get:
+      tags: [health]
+      summary: 健康检查
+      operationId: health
+      description: 通过 open_repository() 执行 SELECT 1 检查数据库可用性。
+      responses:
+        '200':
+          description: API 与数据库状态
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, version, db, ts]
+                properties:
+                  status: {type: string, example: ok}
+                  version: {type: string, example: 1.0.0}
+                  db: {type: string, example: ok}
+                  ts: {type: string, format: date-time, example: '2026-11-24T22:30:00+08:00'}
+              example:
+                status: ok
+                version: 1.0.0
+                db: ok
+                ts: '2026-11-24T22:30:00+08:00'
+
+  /api/v1/ingest:
+    post:
+      tags: [ingestion]
+      summary: 摄取场次 CSV 并入库
+      operationId: ingest
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IngestRequest'
+            example:
+              event_id: event1
+              csv_path: tests/data/event1_正常.csv
+      responses:
+        '201':
+          description: 摄取成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IngestResult'
+              example:
+                event_id: event1
+                rows: 28
+                quality_flag: {0: 27, 1: 1}
+                issues: [{code: NEGATIVE_Q, message: 第 9 行流量为负, row: 9}]
+                raw_id: 1
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/forecasts:
+    post:
+      tags: [forecasts]
+      summary: 创建预报（同步或异步）
+      operationId: create_forecast_route
+      description: |
+        mode=sync 同步计算并返回 201；mode=async 通过 BackgroundTasks 提交后台任务，
+        立即返回 202 与 forecast_id 排队标识。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ForecastCreateRequest'
+            example:
+              event_id: event1
+              scheme_id: calib-v1
+              mode: sync
+              operator: 预报员甲
+      responses:
+        '201':
+          description: 同步预报完成
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ForecastResult'
+              example:
+                forecast_id: fc-20261124-001
+                status: success
+                dc: 0.912
+                rmse: 12.4
+                peak_error: 3.1
+                time_error: 0.0
+                hydrograph: [{step: 0, q_obs: 120.5, q_sim: 118.2, areal_p: 0.0}]
+                warnings: []
+                snapshot_id: snap-20261124-001
+                scheme: {scheme_id: calib-v1, model_version: xaj-v2, param_version: calib-2026v1}
+                error: null
+        '202':
+          description: 预报已排队
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [forecast_id, status]
+                properties:
+                  forecast_id: {type: string, example: 4f3c9b21e0a44813a1d2c7bb6a5e9102}
+                  status: {type: string, example: queued}
+              example:
+                forecast_id: 4f3c9b21e0a44813a1d2c7bb6a5e9102
+                status: queued
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    get:
+      tags: [forecasts]
+      summary: 分页查询预报列表
+      operationId: list_forecasts_route
+      parameters:
+        - name: event_id
+          in: query
+          required: false
+          description: 按场次过滤
+          schema: {type: string, nullable: true}
+          example: event1
+        - name: status
+          in: query
+          required: false
+          description: 按状态过滤（success/failed/queued）
+          schema: {type: string, nullable: true}
+          example: success
+        - name: limit
+          in: query
+          required: false
+          schema: {type: integer, default: 50}
+          example: 50
+        - name: offset
+          in: query
+          required: false
+          schema: {type: integer, default: 0}
+          example: 0
+      responses:
+        '200':
+          description: 预报分页结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ForecastPage'
+              example:
+                items:
+                  - forecast_id: fc-20261124-001
+                    event_id: event1
+                    scheme_id: calib-v1
+                    status: success
+                    created_at: '2026-11-24T22:31:00+08:00'
+                total: 1
+                limit: 50
+                offset: 0
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/forecasts/{forecast_id}:
+    get:
+      tags: [forecasts]
+      summary: 按编号读取预报
+      operationId: get_forecast_route
+      parameters:
+        - $ref: '#/components/parameters/ForecastId'
+      responses:
+        '200':
+          description: 完整预报结果（含从快照恢复的过程线）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ForecastResult'
+              example:
+                forecast_id: fc-20261124-001
+                status: success
+                dc: 0.912
+                rmse: 12.4
+                peak_error: 3.1
+                time_error: 0.0
+                hydrograph:
+                  - {step: 0, q_obs: 120.5, q_sim: 118.2, areal_p: 0.0}
+                  - {step: 1, q_obs: 135.0, q_sim: 130.8, areal_p: 12.5}
+                warnings: []
+                snapshot_id: snap-20261124-001
+                scheme: {scheme_id: calib-v1}
+                error: null
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/forecasts/{forecast_id}/hydrograph.png:
+    get:
+      tags: [forecasts]
+      summary: 渲染洪水过程线 PNG
+      operationId: hydrograph_png
+      parameters:
+        - $ref: '#/components/parameters/ForecastId'
+        - $ref: '#/components/parameters/Overlay'
+      responses:
+        '200':
+          description: 过程线 PNG 图片（matplotlib Agg 渲染）
+          content:
+            image/png:
+              schema: {type: string, format: binary}
+              example: <PNG binary bytes>
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/forecasts/{forecast_id}/hydrograph.svg:
+    get:
+      tags: [forecasts]
+      summary: 渲染洪水过程线 SVG
+      operationId: hydrograph_svg
+      parameters:
+        - $ref: '#/components/parameters/ForecastId'
+        - $ref: '#/components/parameters/Overlay'
+      responses:
+        '200':
+          description: 过程线 SVG 矢量图（matplotlib Agg 渲染）
+          content:
+            image/svg+xml:
+              schema: {type: string, format: binary}
+              example: <svg xmlns="http://www.w3.org/2000/svg" .../>
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/forecasts/{forecast_id}/result.json:
+    get:
+      tags: [forecasts]
+      summary: 读取完整预报结果 JSON
+      operationId: get_result_json
+      parameters:
+        - $ref: '#/components/parameters/ForecastId'
+      responses:
+        '200':
+          description: 快照 result.json 的完整内容
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ForecastResult'
+              example:
+                forecast_id: fc-20261124-001
+                status: success
+                dc: 0.912
+                hydrograph: [{step: 0, q_obs: 120.5, q_sim: 118.2, areal_p: 0.0}]
+                warnings: []
+                snapshot_id: snap-20261124-001
+                scheme: {scheme_id: calib-v1}
+                error: null
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/schemes:
+    get:
+      tags: [schemes]
+      summary: 列出全部预报方案
+      operationId: list_schemes
+      responses:
+        '200':
+          description: 方案列表
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Scheme'
+              example:
+                items:
+                  - scheme_id: calib-v1
+                    model_version: xaj-v2
+                    param_version: calib-2026v1
+                    basin_config: configs/basin.yaml
+                    active: 1
+    post:
+      tags: [schemes]
+      summary: 新增或更新预报方案
+      operationId: add_scheme
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SchemeCreateRequest'
+            example:
+              scheme_id: calib-v1
+              model_version: xaj-v2
+              param_version: calib-2026v1
+              basin_config: configs/basin.yaml
+              activate: false
+      responses:
+        '201':
+          description: 方案已保存
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Scheme'
+              example:
+                scheme_id: calib-v1
+                model_version: xaj-v2
+                param_version: calib-2026v1
+                basin_config: configs/basin.yaml
+                active: 0
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/schemes/{scheme_id}/activate:
+    post:
+      tags: [schemes]
+      summary: 激活指定预报方案
+      operationId: activate_scheme
+      parameters:
+        - name: scheme_id
+          in: path
+          required: true
+          description: 方案编号
+          schema: {type: string}
+          example: calib-v1
+      responses:
+        '200':
+          description: 已激活方案
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Scheme'
+              example:
+                scheme_id: calib-v1
+                model_version: xaj-v2
+                param_version: calib-2026v1
+                basin_config: configs/basin.yaml
+                active: 1
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/forecasts/{forecast_id}/issue:
+    post:
+      tags: [forecasts]
+      summary: 签发预报并生成快照签名
+      operationId: issue_forecast
+      parameters:
+        - $ref: '#/components/parameters/ForecastId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IssueRequest'
+            example:
+              role: validator
+              operator: 值班员乙
+              note: 已复核
+      responses:
+        '200':
+          description: 签发成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IssueResult'
+              example:
+                issue_id: 1
+                published: true
+                snapshot_id: snap-20261124-001
+                signature: a3f5c9e1b2d4
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/forecasts/{forecast_id}/replay:
+    post:
+      tags: [forecasts]
+      summary: 重放预报并校验结果一致性
+      operationId: replay_forecast
+      parameters:
+        - $ref: '#/components/parameters/ForecastId'
+      responses:
+        '200':
+          description: 重放结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReplayResult'
+              example:
+                replay_id: 1
+                identical: true
+                max_abs_diff: 0.0
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/forecasts/{forecast_id}/audit:
+    get:
+      tags: [audit]
+      summary: 读取预报审计日志
+      operationId: list_audit
+      parameters:
+        - $ref: '#/components/parameters/ForecastId'
+      responses:
+        '200':
+          description: 审计记录列表
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AuditItem'
+              example:
+                items:
+                  - id: 1
+                    ts: '2026-11-24T22:35:00+08:00'
+                    actor_role: validator
+                    operator: 值班员乙
+                    action: issue
+                    target_id: fc-20261124-001
+                    snapshot_id: snap-20261124-001
+                    signature: a3f5c9e1b2d4
+                    detail_json: '{}'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+components:
+  parameters:
+    ForecastId:
+      name: forecast_id
+      in: path
+      required: true
+      description: 预报编号
+      schema: {type: string}
+      example: fc-20261124-001
+    Overlay:
+      name: overlay
+      in: query
+      required: false
+      description: 是否叠加面雨量柱
+      schema: {type: boolean, default: true}
+      example: true
+
+  responses:
+    BadRequest:
+      description: 请求数据校验失败（ValueError）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/HTTPError'
+          example: {detail: 预报尚未成功，不能签发}
+    Forbidden:
+      description: 角色无权执行操作（PermissionError）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/HTTPError'
+          example: {detail: 角色 viewer 无权限签发预报}
+    NotFound:
+      description: 目标不存在（KeyError / FileNotFoundError / 404）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/HTTPError'
+          example: {detail: '预报不存在: fc-unknown'}
+    ValidationError:
+      description: 请求参数校验失败
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/HTTPValidationError'
+          example:
+            detail:
+              - {loc: [body, event_id], msg: Field required, type: missing}
+
+  schemas:
+    HTTPError:
+      type: object
+      required: [detail]
+      properties:
+        detail: {type: string, description: 错误说明}
+    HTTPValidationError:
+      type: object
+      required: [detail]
+      properties:
+        detail:
+          type: array
+          items:
+            type: object
+            required: [loc, msg, type]
+            properties:
+              loc: {type: array, items: {type: string}}
+              msg: {type: string}
+              type: {type: string}
+    IngestRequest:
+      type: object
+      required: [event_id, csv_path]
+      properties:
+        event_id: {type: string, minLength: 1, description: 场次编号, example: event1}
+        csv_path: {type: string, minLength: 1, description: CSV 路径, example: tests/data/event1_正常.csv}
+    IngestResult:
+      type: object
+      required: [event_id, rows, quality_flag, issues, raw_id]
+      properties:
+        event_id: {type: string, example: event1}
+        rows: {type: integer, example: 28}
+        quality_flag:
+          type: object
+          additionalProperties: {type: integer}
+          example: {0: 27, 1: 1}
+        issues:
+          type: array
+          items: {type: object}
+          example: [{code: NEGATIVE_Q, message: 第 9 行流量为负, row: 9}]
+        raw_id: {type: integer, example: 1}
+    ForecastCreateRequest:
+      type: object
+      required: [event_id]
+      properties:
+        event_id: {type: string, minLength: 1, example: event1}
+        scheme_id: {type: string, nullable: true, default: null, example: calib-v1}
+        mode: {type: string, enum: [sync, async], default: sync}
+        operator: {type: string, minLength: 1, default: system, example: 预报员甲}
+    HydrographPoint:
+      type: object
+      additionalProperties: true
+      properties:
+        step: {type: integer, nullable: true}
+        timestamp: {type: string, nullable: true}
+        q_obs: {type: number, format: float, nullable: true}
+        q_sim: {type: number, format: float, nullable: true}
+        areal_p: {type: number, format: float, nullable: true}
+      example: {step: 0, q_obs: 120.5, q_sim: 118.2, areal_p: 0.0}
+    ForecastResult:
+      type: object
+      required: [forecast_id, status]
+      properties:
+        forecast_id: {type: string, example: fc-20261124-001}
+        status: {type: string, enum: [success, failed, queued], example: success}
+        dc: {type: number, nullable: true, example: 0.912}
+        rmse: {type: number, nullable: true, example: 12.4}
+        peak_error: {type: number, nullable: true, example: 3.1}
+        time_error: {type: number, nullable: true, example: 0.0}
+        hydrograph:
+          type: array
+          items:
+            $ref: '#/components/schemas/HydrographPoint'
+        warnings: {type: array, items: {type: object}}
+        snapshot_id: {type: string, nullable: true, example: snap-20261124-001}
+        scheme: {type: object}
+        error: {type: string, nullable: true, example: null}
+    ForecastSummary:
+      type: object
+      required: [forecast_id, event_id, status]
+      properties:
+        forecast_id: {type: string, example: fc-20261124-001}
+        event_id: {type: string, example: event1}
+        scheme_id: {type: string, nullable: true, example: calib-v1}
+        status: {type: string, example: success}
+        created_at: {type: string, nullable: true, format: date-time}
+        finished_at: {type: string, nullable: true, format: date-time}
+        dc: {type: number, nullable: true}
+        rmse: {type: number, nullable: true}
+        peak_error: {type: number, nullable: true}
+        time_error: {type: number, nullable: true}
+        warnings: {type: array, items: {type: object}}
+        snapshot_id: {type: string, nullable: true}
+        error: {type: string, nullable: true}
+    ForecastPage:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ForecastSummary'
+        total: {type: integer, example: 1}
+        limit: {type: integer, example: 50}
+        offset: {type: integer, example: 0}
+    Scheme:
+      type: object
+      required: [scheme_id, model_version, param_version, basin_config]
+      properties:
+        scheme_id: {type: string, example: calib-v1}
+        model_version: {type: string, example: xaj-v2}
+        param_version: {type: string, example: calib-2026v1}
+        basin_config: {type: string, example: configs/basin.yaml}
+        active: {type: integer, example: 1}
+    SchemeCreateRequest:
+      type: object
+      required: [scheme_id, model_version, param_version, basin_config]
+      properties:
+        scheme_id: {type: string, minLength: 1, example: calib-v1}
+        model_version: {type: string, minLength: 1, example: xaj-v2}
+        param_version: {type: string, minLength: 1, example: calib-2026v1}
+        basin_config: {type: string, minLength: 1, example: configs/basin.yaml}
+        activate: {type: boolean, default: false}
+    IssueRequest:
+      type: object
+      required: [role, operator]
+      properties:
+        role: {type: string, minLength: 1, example: validator}
+        operator: {type: string, minLength: 1, example: 值班员乙}
+        note: {type: string, default: '', example: 已复核}
+    IssueResult:
+      type: object
+      required: [issue_id, published, snapshot_id, signature]
+      properties:
+        issue_id: {type: integer, example: 1}
+        published: {type: boolean, example: true}
+        snapshot_id: {type: string, example: snap-20261124-001}
+        signature: {type: string, example: a3f5c9e1b2d4}
+    ReplayResult:
+      type: object
+      required: [replay_id, identical, max_abs_diff]
+      properties:
+        replay_id: {type: integer, example: 1}
+        identical: {type: boolean, example: true}
+        max_abs_diff: {type: number, format: float, example: 0.0}
+    AuditItem:
+      type: object
+      properties:
+        id: {type: integer, example: 1}
+        ts: {type: string, format: date-time, example: '2026-11-24T22:35:00+08:00'}
+        actor_role: {type: string, example: validator}
+        operator: {type: string, example: 值班员乙}
+        action: {type: string, example: issue}
+        target_id: {type: string, example: fc-20261124-001}
+        snapshot_id: {type: string, nullable: true, example: snap-20261124-001}
+        signature: {type: string, nullable: true, example: a3f5c9e1b2d4}
+        detail_json: {type: string, example: '{}'}

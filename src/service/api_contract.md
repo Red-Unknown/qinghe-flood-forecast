@@ -5,7 +5,9 @@
 ### `src.service.forecast`
 ```python
 def create_forecast(event_id: str, scheme_id: str | None = None,
-                    operator: str = "system") -> dict
+                    operator: str = "system", forecast_id: str | None = None) -> dict
+# forecast_id 为可选扩展：异步接口预置编号后传入，保证任务令牌与结果编号一致；
+# 未传时按 "{event_id}-{uuid12}" 生成。既有三参数调用保持兼容。
 # 返回 {"forecast_id": str, "status": "success"|"failed", "dc": float|None,
 #        "rmse": float|None, "peak_error": float|None, "time_error": float|None,
 #        "hydrograph": list[dict], "warnings": list[dict], "snapshot_id": str|None,
