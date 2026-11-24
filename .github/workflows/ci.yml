@@ -1,0 +1,28 @@
+name: ci
+on: [push, pull_request]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 安装依赖
+        run: pip install -r requirements-dev.txt
+      - name: 静态检查（ruff）
+        run: python -m ruff check .
+      - name: 单元测试（水量平衡等断言）
+        run: python -m pytest tests/unit -q
+      - name: 黄金回归（四场已知洪水重考）
+        run: python tests/regression.py
+      - name: 契约与端到端测试
+        run: python -m pytest tests/contract tests/e2e -q
+      - name: 检验场次隔离守卫
+        run: python scripts/check_event4_isolation.py
+      - name: 工作台守门
+        run: python harness/check_workbench.py

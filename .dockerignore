@@ -1,0 +1,37 @@
+# 版本控制与本地索引
+.git
+.gitignore
+.codegraph
+.github
+
+# Python 缓存与虚拟环境
+__pycache__
+**/__pycache__
+*.py[cod]
+.pytest_cache
+**/.pytest_cache
+.ruff_cache
+**/.ruff_cache
+.mypy_cache
+*.egg-info
+.venv
+venv
+
+# 运行期产物：由 compose 命名卷持久化，不进镜像
+# （宿主 qinghe.db 含 Windows 绝对路径的快照记录，不可带入 Linux 容器）
+data/db/*
+data/snapshots/*
+data/exports/*
+data/schemes/*
+
+# 图片与散落文档：仅保留运行所需的数据源、配置、参数与源码
+figures/*.png
+figures/*.svg
+*.md
+docs/
+
+# 测试与 CI
+tests/
+**/tests
+harness/
+ci_github_actions.yml

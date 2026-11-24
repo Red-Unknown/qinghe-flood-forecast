@@ -11,8 +11,10 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
 
+# 排除只读数据源与随 harness 模板落盘的守门脚本（不修改模板自带实现）
 [tool.ruff.lint.per-file-ignores]
 "青河流域数据包-学生版/*" = ["E", "F", "I", "UP", "B"]
+"harness/check_workbench.py" = ["E", "UP"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

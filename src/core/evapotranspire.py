@@ -21,7 +21,7 @@ def evapotranspire(
 
     返回 ``(E, EU, EL, ED)``，其中 ``E = EU + EL + ED``。
     """
-    _WUM, WLM, C = prm["WUM"], prm["WLM"], prm["C"]
+    WLM, C = prm["WLM"], prm["C"]
     if WU + P >= EP:
         EU, EL, ED = EP, 0.0, 0.0
     else:
