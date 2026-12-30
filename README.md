@@ -30,6 +30,7 @@ flowchart TD
 ```text
 README.md                     项目入口：概述、架构、运行与交付物清单
 docs/
+  ASSIGNMENT_REQUIREMENTS.md  课程大作业要求、PPT 原文与授课原话逐条对照
   SRS.md                      软件需求规格说明（UC1~UC5、外部接口、DFD、数据字典）
   REPORT.md                   实践总结报告（率定检验、异参同效、CI 与复盘）
   openapi.yaml                OpenAPI 3.0.3 契约：12 paths / 14 operations（冻结）
@@ -162,7 +163,7 @@ python -m src.cli.evaluate --event event4 --params params/qinghe/calib-v1.yaml -
 
 ## 交付物清单
 
-- 文档：`README.md`、`docs/SRS.md`、`docs/REPORT.md`、`docs/openapi.yaml`、`docs/OPS_MANUAL.md`。
+- 文档：`README.md`、`docs/ASSIGNMENT_REQUIREMENTS.md`、`docs/SRS.md`、`docs/REPORT.md`、`docs/openapi.yaml`、`docs/OPS_MANUAL.md`。
 - 图表：`figures/hydrographs.png`、`figures/hydrographs.svg`、`figures/metrics_table.csv`、`figures/metrics.json`、`figures/sensitivity.csv`、`figures/sensitivity.png`、`figures/equifinality.csv`、`figures/equifinality.png`。
 - 测试：49 个单元测试、11 个契约/端到端测试、黄金回归、检验场次隔离守卫；CI 在 push/PR 上执行全部门禁。
 - 守门脚本：`scripts/check_openapi.py`、`scripts/check_mermaid.py`、`scripts/check_docs.py`，均以退出码 0 为通过。
