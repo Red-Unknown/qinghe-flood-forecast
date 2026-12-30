@@ -82,7 +82,7 @@ def replay_forecast(forecast_id: str) -> dict[str, Any]:
         "input_sha256"
     )
     basin_config_path = "configs/basin.yaml"
-    for scheme in repo.list_schemes():
+    for scheme in repo.list_schemes(include_archived=True):
         if scheme["scheme_id"] == forecast["scheme_id"]:
             basin_config_path = scheme.get("basin_config") or basin_config_path
             break

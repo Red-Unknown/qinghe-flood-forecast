@@ -41,9 +41,10 @@
   }
 
   async function loadSchemes() {
-    const res = await api("/api/v1/schemes");
+    const res = await api("/api/v1/schemes?include_archived=true");
     if (!res.ok) return;
-    const items = res.data.items || [];
+    const allItems = res.data.items || [];
+    const items = allItems.filter((s) => Number(s.archived || 0) !== 1);
     const active = items.find((s) => Number(s.active) === 1);
     $("active-scheme-pill").textContent = active ? `方案：${active.scheme_id}` : "方案：默认";
 
@@ -56,23 +57,44 @@
     });
 
     const body = $("scheme-table-body");
-    if (!items.length) {
+    if (!allItems.length) {
       body.innerHTML = `<tr><td colspan="5" class="empty">暂无自定义方案，首次预报将自动初始化默认方案。</td></tr>`;
       return;
     }
-    body.innerHTML = items.map((s) => `
+    body.innerHTML = allItems.map((s) => {
+      const isActive = Number(s.active) === 1;
+      const isArchived = Number(s.archived || 0) === 1;
+      const badge = isArchived
+        ? '<span class="badge badge-skip">已归档</span>'
+        : isActive
+          ? '<span class="badge badge-ok">激活中</span>'
+          : '<span class="badge badge-p1">备用</span>';
+      const ops = isArchived
+        ? "历史可回放"
+        : isActive
+          ? "—"
+          : `<button class="btn btn-secondary" data-act="${s.scheme_id}">激活</button> ` +
+            `<button class="btn btn-ghost" data-del="${s.scheme_id}">归档</button>`;
+      return `
       <tr>
         <td>${s.scheme_id}</td>
         <td>${s.model_version}</td>
         <td><code>${s.param_version}</code></td>
-        <td>${Number(s.active) === 1 ? '<span class="badge badge-ok">激活中</span>' : '<span class="badge badge-skip">备用</span>'}</td>
-        <td>${Number(s.active) === 1 ? "—" : `<button class="btn btn-secondary" data-act="${s.scheme_id}">激活</button>`}</td>
-      </tr>
-    `).join("");
+        <td>${badge}</td>
+        <td>${ops}</td>
+      </tr>`;
+    }).join("");
     body.querySelectorAll("[data-act]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const r = await api(`/api/v1/schemes/${encodeURIComponent(btn.dataset.act)}/activate`, { method: "POST" });
         $("sch-out").textContent = JSON.stringify(r.data, null, 2);
+        await loadSchemes();
+      });
+    });
+    body.querySelectorAll("[data-del]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const r = await api(`/api/v1/schemes/${encodeURIComponent(btn.dataset.del)}`, { method: "DELETE" });
+        $("sch-out").textContent = `归档 HTTP ${r.status}\n` + JSON.stringify(r.data, null, 2);
         await loadSchemes();
       });
     });
@@ -115,7 +137,7 @@
     const items = res.data.items || [];
     const body = $("fc-table-body");
     if (!items.length) {
-      body.innerHTML = `<tr><td colspan="8" class="empty">暂无预报记录。</td></tr>`;
+      body.innerHTML = `<tr><td colspan="10" class="empty">暂无预报记录。</td></tr>`;
       return;
     }
     body.innerHTML = items.map((f) => {
@@ -123,10 +145,13 @@
       const badge = thresh.length
         ? `<span class="badge ${thresh[0].level === "P0" ? "badge-p0" : "badge-p1"}">${thresh[0].level}</span>`
         : `<span class="badge badge-ok">正常</span>`;
+      const schemeId = (f.scheme && f.scheme.scheme_id) || "—";
       return `
         <tr>
+          <td><input type="checkbox" class="cmp-chk" value="${f.forecast_id}" /></td>
           <td><code>${f.forecast_id}</code></td>
           <td>${f.event_id || (f.forecast_id || "").split("-")[0]}</td>
+          <td>${schemeId}</td>
           <td>${f.status}</td>
           <td>${fmt(f.dc, 6)}</td>
           <td>${fmt(f.rmse, 3)}</td>
@@ -389,6 +414,25 @@
         <td>${fmt(m.peak_q, 1)}</td>
         <td>${m.exceed_guarantee ? '<span class="badge badge-p0">P0</span>' : m.exceed_warning ? '<span class="badge badge-p1">P1</span>' : '<span class="badge badge-ok">正常</span>'}</td>
       </tr>`).join("");
+  });
+
+  $("btn-compare-forecasts").addEventListener("click", async () => {
+    const selected = [...document.querySelectorAll(".cmp-chk:checked")].map((el) => el.value);
+    const box = $("fc-compare-box");
+    if (selected.length < 2) {
+      box.className = "img-box mt-12";
+      box.innerHTML = `<div class="empty">请先在表格左侧勾选至少 2 条同场次预报记录。</div>`;
+      return;
+    }
+    const q = encodeURIComponent(selected.join(","));
+    const r = await api(`/api/v1/forecasts/compare?forecast_ids=${q}`);
+    box.className = "img-box mt-12";
+    if (!r.ok) {
+      box.innerHTML = `<div class="empty">对比失败：${r.data.detail || r.status}</div>`;
+      return;
+    }
+    $("fc-action-out").textContent = `跨方案对比 (${r.data.event_id})\n` + JSON.stringify(r.data.items, null, 2);
+    box.innerHTML = `<img src="/api/v1/forecasts/compare.png?forecast_ids=${q}&t=${Date.now()}" alt="跨方案过程线对比" />`;
   });
 
   $("btn-reload-forecasts").addEventListener("click", loadForecasts);

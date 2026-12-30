@@ -193,6 +193,51 @@ paths:
         '422':
           $ref: '#/components/responses/ValidationError'
 
+  /api/v1/forecasts/compare:
+    get:
+      tags: [forecasts]
+      summary: 跨方案过程线对比（M3）
+      operationId: compare_forecasts
+      parameters:
+        - name: forecast_ids
+          in: query
+          required: true
+          description: 逗号分隔的 2 个及以上预报编号
+          schema: {type: string}
+      responses:
+        '200':
+          description: 对齐后的跨方案指标与过程线
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/forecasts/compare.png:
+    get:
+      tags: [forecasts]
+      summary: 跨方案过程线叠图 PNG（M3）
+      operationId: compare_forecasts_png
+      parameters:
+        - name: forecast_ids
+          in: query
+          required: true
+          description: 逗号分隔的 2 个及以上预报编号
+          schema: {type: string}
+      responses:
+        '200':
+          description: 跨方案叠图 PNG 图片
+          content:
+            image/png:
+              schema: {type: string, format: binary}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
   /api/v1/forecasts/{forecast_id}:
     get:
       tags: [forecasts]
@@ -299,6 +344,12 @@ paths:
       tags: [schemes]
       summary: 列出全部预报方案
       operationId: list_schemes
+      parameters:
+        - name: include_archived
+          in: query
+          required: false
+          description: 是否包含已归档方案
+          schema: {type: boolean, default: false}
       responses:
         '200':
           description: 方案列表
@@ -319,6 +370,8 @@ paths:
                     param_version: calib-2026v1
                     basin_config: configs/basin.yaml
                     active: 1
+        '422':
+          $ref: '#/components/responses/ValidationError'
     post:
       tags: [schemes]
       summary: 新增或更新预报方案
@@ -348,6 +401,27 @@ paths:
                 param_version: calib-2026v1
                 basin_config: configs/basin.yaml
                 active: 0
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/schemes/{scheme_id}:
+    delete:
+      tags: [schemes]
+      summary: 归档（逻辑删除）非激活方案（M4）
+      operationId: delete_scheme
+      parameters:
+        - name: scheme_id
+          in: path
+          required: true
+          description: 方案编号
+          schema: {type: string}
+      responses:
+        '200':
+          description: 已归档方案元数据
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/ValidationError'
 

@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS schemes (
     param_version TEXT,
     basin_config TEXT,
     created_at TEXT,
-    active INTEGER DEFAULT 0
+    active INTEGER DEFAULT 0,
+    archived INTEGER DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS forecasts (

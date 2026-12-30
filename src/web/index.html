@@ -92,20 +92,24 @@
 
       <div class="card mt-16">
         <div class="card-head">
-          <h2>历史预报列表</h2>
-          <button class="btn btn-ghost" id="btn-reload-forecasts">刷新列表</button>
+          <h2>历史预报列表（勾选 2 条同场次记录可跨方案叠图）</h2>
+          <div class="actions" style="margin-top:0">
+            <button class="btn btn-secondary" id="btn-compare-forecasts">对比选中方案过程线</button>
+            <button class="btn btn-ghost" id="btn-reload-forecasts">刷新列表</button>
+          </div>
         </div>
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>预报编号</th><th>场次</th><th>状态</th><th>DC</th><th>RMSE</th>
+                <th>选</th><th>预报编号</th><th>场次</th><th>方案</th><th>状态</th><th>DC</th><th>RMSE</th>
                 <th>告警</th><th>快照编号</th><th>操作</th>
               </tr>
             </thead>
             <tbody id="fc-table-body"></tbody>
           </table>
         </div>
+        <div class="img-box mt-12 hidden" id="fc-compare-box"></div>
       </div>
     </section>
 

@@ -63,10 +63,18 @@ class Repository:
         self._conn.row_factory = sqlite3.Row
 
     def initialize(self) -> None:
-        """执行 schema.sql；全部对象均为 IF NOT EXISTS，可重复调用。"""
+        """执行 schema.sql；全部对象均为 IF NOT EXISTS，并兼容老库缺失字段。"""
         schema = SCHEMA_PATH.read_text(encoding="utf-8")
         with self._conn:
             self._conn.executescript(schema)
+            cols = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(schemes)").fetchall()
+            }
+            if "archived" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE schemes ADD COLUMN archived INTEGER DEFAULT 0"
+                )
 
     def insert_raw_event(
         self,
@@ -141,12 +149,13 @@ class Repository:
         with self._conn:
             self._conn.execute(
                 "INSERT INTO schemes (scheme_id, model_version, param_version, "
-                "basin_config, created_at, active) VALUES (?, ?, ?, ?, ?, ?) "
+                "basin_config, created_at, active, archived) VALUES (?, ?, ?, ?, ?, ?, 0) "
                 "ON CONFLICT(scheme_id) DO UPDATE SET "
                 "model_version = excluded.model_version, "
                 "param_version = excluded.param_version, "
                 "basin_config = excluded.basin_config, "
-                "active = excluded.active",
+                "active = excluded.active, "
+                "archived = 0",
                 (
                     scheme_id,
                     model_version,
@@ -157,26 +166,64 @@ class Repository:
                 ),
             )
 
-    def list_schemes(self) -> list[dict]:
-        cur = self._conn.execute("SELECT * FROM schemes ORDER BY scheme_id")
+    def get_scheme(self, scheme_id: str) -> dict | None:
+        """按编号查询方案（包含已归档方案，供历史回放追溯）。"""
+        cur = self._conn.execute(
+            "SELECT * FROM schemes WHERE scheme_id = ?", (scheme_id,)
+        )
+        row = cur.fetchone()
+        return dict(row) if row is not None else None
+
+    def list_schemes(self, include_archived: bool = False) -> list[dict]:
+        if include_archived:
+            cur = self._conn.execute("SELECT * FROM schemes ORDER BY scheme_id")
+        else:
+            cur = self._conn.execute(
+                "SELECT * FROM schemes WHERE COALESCE(archived, 0) = 0 ORDER BY scheme_id"
+            )
         return [dict(row) for row in cur.fetchall()]
 
     def activate_scheme(self, scheme_id: str) -> None:
-        """事务内先全部停用，再激活目标；未知方案抛 ValueError。"""
+        """事务内先全部停用，再激活目标；未知或已归档方案抛 ValueError。"""
         with self._conn:
             cur = self._conn.execute(
-                "SELECT 1 FROM schemes WHERE scheme_id = ?", (scheme_id,)
+                "SELECT COALESCE(archived, 0) AS archived FROM schemes WHERE scheme_id = ?",
+                (scheme_id,),
             )
-            if cur.fetchone() is None:
+            row = cur.fetchone()
+            if row is None:
                 raise ValueError(f"未知方案: {scheme_id}")
+            if int(row["archived"]) == 1:
+                raise ValueError(f"方案已归档，不可激活: {scheme_id}")
             self._conn.execute("UPDATE schemes SET active = 0 WHERE active <> 0")
             self._conn.execute(
                 "UPDATE schemes SET active = 1 WHERE scheme_id = ?", (scheme_id,)
             )
 
+    def archive_scheme(self, scheme_id: str) -> dict:
+        """归档（逻辑删除）非激活方案，保留元数据供历史预报重放。"""
+        with self._conn:
+            cur = self._conn.execute(
+                "SELECT * FROM schemes WHERE scheme_id = ?", (scheme_id,)
+            )
+            row = cur.fetchone()
+            if row is None:
+                raise KeyError(f"未知方案: {scheme_id}")
+            if int(row["active"] or 0) == 1:
+                raise ValueError("不能删除当前激活方案，请先切换到其他方案")
+            self._conn.execute(
+                "UPDATE schemes SET archived = 1, active = 0 WHERE scheme_id = ?",
+                (scheme_id,),
+            )
+            updated = self._conn.execute(
+                "SELECT * FROM schemes WHERE scheme_id = ?", (scheme_id,)
+            ).fetchone()
+            return dict(updated)
+
     def get_active_scheme(self) -> dict | None:
         cur = self._conn.execute(
-            "SELECT * FROM schemes WHERE active = 1 ORDER BY scheme_id LIMIT 1"
+            "SELECT * FROM schemes WHERE active = 1 AND COALESCE(archived, 0) = 0 "
+            "ORDER BY scheme_id LIMIT 1"
         )
         row = cur.fetchone()
         return dict(row) if row is not None else None

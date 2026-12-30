@@ -46,7 +46,12 @@ from src.service.ensemble_service import (
 from src.service.forecast import create_forecast, get_forecast, list_forecasts
 from src.service.ingest_service import ingest_event
 from src.service.issuer import ALLOWED_ISSUE_ROLES, issue_forecast, replay_forecast
-from src.service.scheme import activate_scheme, add_scheme, list_schemes
+from src.service.scheme import (
+    activate_scheme,
+    add_scheme,
+    archive_scheme,
+    list_schemes,
+)
 
 try:
     from src.service.scheduler import start_scheduler, stop_scheduler
@@ -211,6 +216,154 @@ def create(
         )
     result = create_forecast(payload.event_id, payload.scheme_id, payload.operator)
     return JSONResponse(status_code=201, content=result)
+
+
+def _parse_compare_ids(forecast_ids: str) -> list[str]:
+    ids = [item.strip() for item in forecast_ids.split(",") if item.strip()]
+    # 去重但保持顺序
+    unique_ids = list(dict.fromkeys(ids))
+    if len(unique_ids) < 2:
+        raise ValueError("跨方案对比至少需要提供 2 个不同的预报编号")
+    return unique_ids
+
+
+def _build_compare_payload(forecast_ids: str, repo: Repository) -> dict[str, Any]:
+    ids = _parse_compare_ids(forecast_ids)
+    items: list[dict[str, Any]] = []
+    event_ids: set[str] = set()
+    ref_times: list[str] = []
+    ref_obs: list[float | None] = []
+    series_map: dict[str, list[float]] = {}
+
+    for fid in ids:
+        row = repo.get_forecast(fid)
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"预报不存在: {fid}")
+        if row.get("status") != "success":
+            raise ValueError(f"预报 {fid} 状态为 {row.get('status')}，无法参与对比")
+        result = _load_result(fid, repo)
+        hydro = result.get("hydrograph", [])
+        if not hydro:
+            raise ValueError(f"预报 {fid} 缺少过程线数据，无法参与对比")
+
+        event_ids.add(str(row["event_id"]))
+        if not ref_times:
+            ref_times = [str(p.get("time", i)) for i, p in enumerate(hydro)]
+            ref_obs = [
+                None if p.get("q_obs") is None else float(p["q_obs"]) for p in hydro
+            ]
+        q_sim = [float(p["q_sim"]) for p in hydro]
+        series_map[fid] = q_sim
+        scheme = repo.get_scheme(str(row["scheme_id"])) or {}
+        items.append(
+            {
+                "forecast_id": fid,
+                "event_id": row["event_id"],
+                "scheme_id": row.get("scheme_id"),
+                "param_version": row.get("param_version") or scheme.get("param_version"),
+                "dc": row.get("dc"),
+                "rmse": row.get("rmse"),
+                "peak_q": max(q_sim),
+                "peak_error": row.get("peak_error"),
+                "time_error": row.get("time_error"),
+            }
+        )
+
+    if len(event_ids) != 1:
+        raise ValueError(f"跨方案对比必须是同一场次洪水，当前包含: {sorted(event_ids)}")
+
+    aligned = [
+        {
+            "step": i,
+            "time": ref_times[i],
+            "q_obs": ref_obs[i] if i < len(ref_obs) else None,
+            "series": {fid: vals[i] for fid, vals in series_map.items() if i < len(vals)},
+        }
+        for i in range(len(ref_times))
+    ]
+    return {
+        "event_id": next(iter(event_ids)),
+        "items": items,
+        "aligned": aligned,
+    }
+
+
+def _render_compare_png(payload: dict[str, Any]) -> bytes:
+    aligned = payload["aligned"]
+    xs = [int(p["step"]) for p in aligned]
+    obs = [math.nan if p["q_obs"] is None else float(p["q_obs"]) for p in aligned]
+    palette = ("#d62728", "#16a34a", "#9333ea", "#ea580c", "#0891b2")
+    styles = ("--", "-.", ":", (0, (3, 1, 1, 1)))
+
+    fig, ax = plt.subplots(figsize=(9.5, 4.8), dpi=130)
+    lbl_obs = "实测流量" if _HAS_CJK_FONT else "Observed Q"
+    if any(not math.isnan(v) for v in obs):
+        ax.plot(xs, obs, color="#111827", lw=2.0, label=lbl_obs)
+    for idx, item in enumerate(payload["items"]):
+        fid = item["forecast_id"]
+        ys = [float(p["series"][fid]) for p in aligned if fid in p["series"]]
+        dc_txt = f"{item['dc']:.4f}" if item.get("dc") is not None else "N/A"
+        label = f"{item['scheme_id']} ({fid[-6:]}, DC={dc_txt})"
+        ax.plot(
+            xs[: len(ys)],
+            ys,
+            color=palette[idx % len(palette)],
+            ls=styles[idx % len(styles)],
+            lw=1.7,
+            label=label,
+        )
+
+    w_lbl = "警戒 500 m³/s" if _HAS_CJK_FONT else "Warning 500 m3/s"
+    g_lbl = "保证 900 m³/s" if _HAS_CJK_FONT else "Guarantee 900 m3/s"
+    ax.axhline(500.0, color="#d97706", ls="--", lw=1.0, alpha=0.8, label=w_lbl)
+    ax.axhline(900.0, color="#dc2626", ls="--", lw=1.0, alpha=0.8, label=g_lbl)
+    ax.set_title(
+        f"跨方案过程线对比（{payload['event_id']}）"
+        if _HAS_CJK_FONT
+        else f"Multi-Scheme Hydrograph Comparison ({payload['event_id']})"
+    )
+    ax.set_xlabel("时段序号（Δt = 6 h）" if _HAS_CJK_FONT else "Time Step (dt = 6 h)")
+    ax.set_ylabel("流量 (m³/s)" if _HAS_CJK_FONT else "Flow (m3/s)")
+    ax.grid(alpha=0.2)
+    ax.legend(loc="upper right", fontsize=8)
+    fig.tight_layout()
+    buffer = io.BytesIO()
+    fig.savefig(buffer, format="png", bbox_inches="tight")
+    plt.close(fig)
+    return buffer.getvalue()
+
+
+@app.get(
+    "/api/v1/forecasts/compare",
+    responses={
+        400: {"description": "少于 2 个预报编号或跨场次"},
+        404: {"description": "预报不存在"},
+    },
+    tags=["forecasts"],
+    summary="跨方案过程线对比（M3）",
+)
+def compare_forecasts(
+    repo: RepoDependency,
+    forecast_ids: str = Query(..., description="逗号分隔的 2 个及以上预报编号"),
+) -> dict[str, Any]:
+    return _build_compare_payload(forecast_ids, repo)
+
+
+@app.get(
+    "/api/v1/forecasts/compare.png",
+    responses={
+        400: {"description": "少于 2 个预报编号或跨场次"},
+        404: {"description": "预报不存在"},
+    },
+    tags=["forecasts"],
+    summary="跨方案过程线叠图 PNG（M3）",
+)
+def compare_forecasts_png(
+    repo: RepoDependency,
+    forecast_ids: str = Query(..., description="逗号分隔的 2 个及以上预报编号"),
+) -> Response:
+    payload = _build_compare_payload(forecast_ids, repo)
+    return Response(content=_render_compare_png(payload), media_type="image/png")
 
 
 @app.get(
@@ -431,8 +584,10 @@ def read_result(forecast_id: str, repo: RepoDependency) -> JSONResponse:
 
 
 @app.get("/api/v1/schemes", tags=["schemes"], summary="列出全部预报方案")
-def read_schemes() -> dict[str, Any]:
-    return {"items": list_schemes()}
+def read_schemes(
+    include_archived: bool = Query(default=False, description="是否包含已归档方案"),
+) -> dict[str, Any]:
+    return {"items": list_schemes(include_archived=include_archived)}
 
 
 @app.post(
@@ -458,6 +613,19 @@ def create_scheme(payload: SchemeCreateRequest) -> dict[str, Any]:
 )
 def activate(scheme_id: str) -> dict[str, Any]:
     return activate_scheme(scheme_id)
+
+
+@app.delete(
+    "/api/v1/schemes/{scheme_id}",
+    responses={
+        400: {"description": "当前激活方案禁止删除"},
+        404: {"description": "方案不存在"},
+    },
+    tags=["schemes"],
+    summary="归档（逻辑删除）非激活方案（M4）",
+)
+def delete_scheme(scheme_id: str) -> dict[str, Any]:
+    return archive_scheme(scheme_id)
 
 
 @app.post(

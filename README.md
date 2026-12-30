@@ -94,6 +94,12 @@ docker compose exec api python -c "import urllib.request;print(urllib.request.ur
 
 停止服务用 `docker compose down`（不删除命名卷）；清空数据用 `docker compose down --volumes`，不要误用。
 
+如需启用**模型服务独立部署（双容器拆分模式：`api:8000` + `model:8001`）**：
+
+```bash
+docker compose -f compose.yaml -f compose.split.yaml up -d --build
+```
+
 ## 本地开发与测试
 
 环境：Windows + Python 3.12；本机解释器 `C:/Users/11256/AppData/Local/Programs/Python/Python312/python.exe`。中文输出必须固定 UTF-8，开发/测试与 CI 保持一致。
@@ -159,6 +165,9 @@ python -m src.cli.evaluate --event event4 --params params/qinghe/calib-v1.yaml -
 | GET | `/api/v1/ensembles` | O3 列出历史集合预报记录 |
 | GET | `/api/v1/ensembles/{ensemble_id}` | O3 按编号读取集合预报完整结果 |
 | GET | `/api/v1/ensembles/{ensemble_id}/fan.png` | O3 渲染集合预报置信区间扇形图 PNG |
+| GET | `/api/v1/forecasts/compare` | M3 跨方案过程线对齐对比 JSON |
+| GET | `/api/v1/forecasts/compare.png` | M3 跨方案过程线叠图 PNG |
+| DELETE | `/api/v1/schemes/{scheme_id}` | M4 归档（逻辑删除）非激活方案，保留历史回放 |
 | GET | `/` | O4 预报值班工作台单页 Web 界面（离线无外部 CDN） |
 
 ## 交付物清单

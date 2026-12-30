@@ -71,6 +71,16 @@ docker compose exec api python -c "import urllib.request;print(urllib.request.ur
 - `QINGHE_ALERT_WEBHOOK`：外部预警 Webhook 接收地址（HTTP POST JSON）。未配置时系统自动将 `webhook` 通道记为 `skipped`，但站内日志通道 `inbox_log` 仍会正常落库到 `alert_notifications` 表，不会阻塞预报。
 - `QINGHE_SIGN_KEY`：预报快照 HMAC-SHA256 签名密钥，未设置时回退到 `configs/mechanics.yaml` 中的本地开发默认密钥。
 
+### 1.4.2 独立模型服务拆分部署（可选双容器模式）
+
+默认 `compose.yaml` 为单容器一体化部署。如需将模型计算服务独立部署，叠加 `compose.split.yaml` 即可启动 `api`（8000）与 `model`（8001）两个容器：
+
+```bash
+docker compose -f compose.yaml -f compose.split.yaml up -d --build
+```
+
+拆分模式下，`api` 通过环境变量 `QINGHE_MODEL_SERVICE_URL=http://model:8001` 远程调用 `POST /simulate`；若 `model` 服务不可达，对应预报任务会落库 `status="failed"` 并记录错误详情。
+
 ### 1.5 已知限制
 
 **容器以非 root 用户（uid 10001，`appuser`）运行**，只对 `/app` 与两个数据卷有写权限。命名卷首次创建时会从镜像继承目录属主，因此新卷直接可用；**若沿用旧版本（root 运行）创建的卷，卷内属主仍是 root，服务会因无法建库把 `/health` 报成 `db=error`**，处理方式二选一：

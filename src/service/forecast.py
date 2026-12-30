@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import json
+import os
 import uuid
+from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import numpy as np
 
 from ..core.config import load_basin_config, load_mechanics_config, load_params
@@ -25,7 +28,7 @@ _DEFAULT_BASIN_CONFIG = "configs/basin.yaml"
 
 
 def _resolve_scheme(scheme_id: str | None) -> dict[str, Any]:
-    """解析方案；显式给出但不存在时抛 KeyError（API 映射 404）。"""
+    """解析方案；未知抛 KeyError（404），已归档抛 ValueError（400）。"""
     if scheme_id is None:
         active = repo.get_active_scheme()
         if active is not None:
@@ -42,10 +45,50 @@ def _resolve_scheme(scheme_id: str | None) -> dict[str, Any]:
             raise RuntimeError("默认方案创建后未能激活")
         return dict(created)
 
-    for scheme in repo.list_schemes():
+    for scheme in repo.list_schemes(include_archived=True):
         if scheme["scheme_id"] == scheme_id:
+            if int(scheme.get("archived") or 0) == 1:
+                raise ValueError(f"方案已归档，不可用于新预报: {scheme_id}")
             return dict(scheme)
     raise KeyError(f"未知方案: {scheme_id}")
+
+
+def _run_simulation(
+    p_arr: np.ndarray,
+    em_arr: np.ndarray,
+    prm: dict[str, float],
+    param_version: str,
+    state0: dict[str, float],
+    sim_opts: dict[str, float],
+) -> Any:
+    """支持本地直调或经 QINGHE_MODEL_SERVICE_URL 调用独立模型服务。"""
+    service_url = os.environ.get("QINGHE_MODEL_SERVICE_URL", "").strip()
+    if not service_url:
+        return simulate(p_arr, em_arr, prm, state0, **sim_opts)
+
+    payload = {
+        "P": [float(v) for v in p_arr],
+        "EM": [float(v) for v in em_arr],
+        "state0": {k: float(v) for k, v in state0.items()},
+        "param_version": param_version,
+        "u_conv": sim_opts["u_conv"],
+        "dt_h": sim_opts["dt_h"],
+        "tol": sim_opts["tol"],
+        "floor": sim_opts["floor"],
+    }
+    resp = httpx.post(f"{service_url.rstrip('/')}/simulate", json=payload, timeout=10.0)
+    if resp.status_code != 200:
+        raise RuntimeError(
+            f"模型服务返回异常 HTTP {resp.status_code}: {resp.text[:200]}"
+        )
+    data = resp.json()
+    return SimpleNamespace(
+        Q=np.asarray(data["Q"], dtype=float),
+        Q_in=np.asarray(data["Q_in"], dtype=float),
+        state_end=data.get("state_end", {}),
+        warnings=data.get("warnings", []),
+        closure=SimpleNamespace(**data["closure"]) if "closure" in data else None,
+    )
 
 
 def _empty_result(
@@ -96,12 +139,13 @@ def create_forecast(
         input_df, input_source = load_event_frame(event_id, basin_cfg, repo)
         q_obs = input_df["实测流量Q(m3/s)"].to_numpy(float)
         state0 = replay_core.load_state0(event_id, basin_cfg)
-        result = simulate(
+        result = _run_simulation(
             input_df["面雨量P(mm)"].to_numpy(float),
             input_df["蒸发皿EM(mm)"].to_numpy(float),
             prm,
+            scheme["param_version"],
             state0,
-            **replay_core.simulation_options(mech_cfg, basin_cfg),
+            replay_core.simulation_options(mech_cfg, basin_cfg),
         )
         q_sim = np.asarray(result.Q, dtype=float)
         metrics = {
@@ -202,7 +246,7 @@ def _row_to_contract(row: dict[str, Any]) -> dict[str, Any]:
         "model_version": row.get("model_version"),
         "param_version": row.get("param_version"),
     }
-    for candidate in repo.list_schemes():
+    for candidate in repo.list_schemes(include_archived=True):
         if candidate["scheme_id"] == row.get("scheme_id"):
             scheme = dict(candidate)
             break
