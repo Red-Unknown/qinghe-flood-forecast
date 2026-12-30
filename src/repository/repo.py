@@ -59,7 +59,7 @@ class Repository:
     def __init__(self, db_path: str | Path):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self.db_path)
+        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
 
     def initialize(self) -> None:
@@ -515,6 +515,56 @@ class Repository:
         cur = self._conn.execute(
             "SELECT * FROM ensembles ORDER BY created_at DESC, ensemble_id DESC LIMIT ?",
             (limit,),
+        )
+        return [dict(row) for row in cur.fetchall()]
+
+    def list_raw_events(self, event_id: str | None = None, limit: int = 50) -> list[dict]:
+        if event_id is not None:
+            cur = self._conn.execute(
+                "SELECT id, event_id, received_at, source_uri, sha256, quality_flag, issues_json "
+                "FROM raw_events WHERE event_id = ? ORDER BY id DESC LIMIT ?",
+                (event_id, limit),
+            )
+        else:
+            cur = self._conn.execute(
+                "SELECT id, event_id, received_at, source_uri, sha256, quality_flag, issues_json "
+                "FROM raw_events ORDER BY id DESC LIMIT ?",
+                (limit,),
+            )
+        return [dict(row) for row in cur.fetchall()]
+
+    def save_qc_patrol(
+        self,
+        patrol_id: str,
+        scanned_files: int,
+        passed_files: int,
+        failed_files: int,
+        alerts_sent: int,
+        elapsed_ms: float,
+        detail_json: str,
+        ts: str | None = None,
+    ) -> int:
+        with self._conn:
+            cur = self._conn.execute(
+                "INSERT INTO qc_patrol_runs (patrol_id, scanned_files, passed_files, "
+                "failed_files, alerts_sent, elapsed_ms, detail_json, ts) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    patrol_id,
+                    scanned_files,
+                    passed_files,
+                    failed_files,
+                    alerts_sent,
+                    elapsed_ms,
+                    detail_json,
+                    ts or _now(),
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def list_qc_patrols(self, limit: int = 20) -> list[dict]:
+        cur = self._conn.execute(
+            "SELECT * FROM qc_patrol_runs ORDER BY id DESC LIMIT ?", (limit,)
         )
         return [dict(row) for row in cur.fetchall()]
 

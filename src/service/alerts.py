@@ -70,8 +70,22 @@ def build_alert_payload(
     alert: Mapping[str, Any],
     business_cfg: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """构建标准中文预警通知报文。"""
+    """构建标准中文预警通知报文（区分防汛超警与 UC5 质控巡检异常）。"""
     level = str(alert["level"])
+    if alert.get("type") == "qc_patrol":
+        reason = str(alert.get("reason") or f"巡检 {forecast_id} 发现异常数据批次")
+        return {
+            "title": f"[{level}] 青河数据质控巡检发现异常批次",
+            "forecast_id": forecast_id,
+            "event_id": event_id,
+            "level": level,
+            "peak_flow": None,
+            "threshold_flow": None,
+            "water_level_m": None,
+            "advice": "异常文件已隔离至 quarantine 目录，请值班人员核查原始报文并补录正确数据。",
+            "summary": reason,
+            "ts": utc8_now(),
+        }
     threshold = float(alert["threshold"])
     peak = float(alert["value"])
     label, water_level, advice = _meta_for_level(level, business_cfg)

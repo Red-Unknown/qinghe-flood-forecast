@@ -27,6 +27,9 @@ EXPECTED_PATHS = {
     "/api/v1/ensembles",
     "/api/v1/ensembles/{ensemble_id}",
     "/api/v1/ensembles/{ensemble_id}/fan.png",
+    "/api/v1/qc/patrol",
+    "/api/v1/qc/patrols",
+    "/api/v1/scheduler/trigger",
 }
 
 

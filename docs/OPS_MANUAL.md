@@ -217,11 +217,15 @@ docker compose exec api python -c "import sqlite3,json;c=sqlite3.connect('/app/d
 3. 核对依赖：参数文件 `params/qinghe/calib-v1.yaml`、流域配置 `configs/basin.yaml`、数据源事件文件是否齐全（被 `.dockerignore` 误排除时重建镜像即可发现）。
 4. 修复后重跑预报，并对已有成功预报执行 replay 校验，确认没有污染快照登记。
 
-### 3.3 异步任务卡住（queued）
+### 3.3 异步任务补跑、UC5 自动巡检与自主定时起报
 
-异步预报返回 202 + `{"forecast_id":"...","status":"queued"}`，后台任务通常很快完成。后台调度器每 **300 秒**巡检一次 `queued` 状态并补跑。
+后台调度器（`src/service/scheduler.py`）由 `configs/mechanics.yaml` 的 `scheduler` 段统一配置，包含三类独立任务：
 
-排查：
+1. **queued 补跑（`queued_scan_seconds: 300`）**：每 300 秒巡检 `status='queued'` 的遗留异步预报任务并复用原编号补跑。
+2. **UC5 自动质量巡检（`qc_patrol_seconds: 300`）**：扫描 `data/incoming/*.csv`，合格批次自动入库并移至 `processed/`；异常批次隔离至 `data/quarantine/`、保留 `raw_events` 并立即写入 P1 告警与站内回执（满足异常 5 分钟内告警）。巡检台账落库 `qc_patrol_runs`，支持通过 `POST /api/v1/qc/patrol` 手动触发、`GET /api/v1/qc/patrols` 查询历史。
+3. **自主定时起报（`scheduled_forecast_seconds`、`scheduled_event_id`）**：无需预置 `queued` 行，默认周期为 0（演示期手动按需通过 `POST /api/v1/scheduler/trigger` 触发），设为正整数后按周期对指定场次使用当前激活方案起报并记审计。
+
+排查排队任务：
 
 ```bash
 # API 查询排队任务

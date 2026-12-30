@@ -39,3 +39,11 @@ notifications:
 ensemble:
   default_max_workers: 4
   confidence_levels: [0.5, 0.9]
+
+scheduler:
+  queued_scan_seconds: 300
+  qc_patrol_seconds: 300
+  scheduled_forecast_seconds: 0
+  scheduled_event_id: "event2"
+  qc_watch_dir: "data/incoming"
+  qc_quarantine_dir: "data/quarantine"

@@ -105,7 +105,7 @@
 
 ## 5. 外部接口（REST 契约）
 
-以下为 21 个路径、24 个操作的完整清单；请求体、响应码与字段定义以 `docs/openapi.yaml`（OpenAPI 3.0.3）为唯一事实来源，本表只列方法、路径与用途。开发期 CORS 允许所有来源，生产部署前应收紧 `allow_origins`。
+以下为 24 个路径、27 个操作的完整清单；请求体、响应码与字段定义以 `docs/openapi.yaml`（OpenAPI 3.0.3）为唯一事实来源，本表只列方法、路径与用途。开发期 CORS 允许所有来源，生产部署前应收紧 `allow_origins`。
 
 | 序号 | 方法 | 路径 | 用途 |
 |---|---|---|---|
@@ -133,6 +133,9 @@
 | 22 | GET | `/api/v1/forecasts/compare` | M3 跨方案对齐过程线与指标对比 JSON。 |
 | 23 | GET | `/api/v1/forecasts/compare.png` | M3 跨方案过程线叠图 PNG。 |
 | 24 | DELETE | `/api/v1/schemes/{scheme_id}` | M4 归档（逻辑删除）非激活方案，保留历史回放。 |
+| 25 | POST | `/api/v1/qc/patrol` | UC5 触发自动数据质量巡检，隔离异常批次并 5 分钟内告警。 |
+| 26 | GET | `/api/v1/qc/patrols` | UC5 查询历史自动质量巡检记录。 |
+| 27 | POST | `/api/v1/scheduler/trigger` | M2 触发一次自主定时起报并记录审计。 |
 
 此外，`GET /`（不含在 OpenAPI 业务契约内）托管 **O4 预报值班工作台**离线单页界面，通过上述 REST 接口串联 M1~M5 与 O1~O3 全流程。
 

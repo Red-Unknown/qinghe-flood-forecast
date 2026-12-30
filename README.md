@@ -168,6 +168,9 @@ python -m src.cli.evaluate --event event4 --params params/qinghe/calib-v1.yaml -
 | GET | `/api/v1/forecasts/compare` | M3 跨方案过程线对齐对比 JSON |
 | GET | `/api/v1/forecasts/compare.png` | M3 跨方案过程线叠图 PNG |
 | DELETE | `/api/v1/schemes/{scheme_id}` | M4 归档（逻辑删除）非激活方案，保留历史回放 |
+| POST | `/api/v1/qc/patrol` | UC5 触发自动数据质量巡检（异常隔离与 5 分钟内告警） |
+| GET | `/api/v1/qc/patrols` | UC5 查询历史自动质量巡检记录 |
+| POST | `/api/v1/scheduler/trigger` | M2 触发一次自主定时起报 |
 | GET | `/` | O4 预报值班工作台单页 Web 界面（离线无外部 CDN） |
 
 ## 交付物清单

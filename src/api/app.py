@@ -46,6 +46,7 @@ from src.service.ensemble_service import (
 from src.service.forecast import create_forecast, get_forecast, list_forecasts
 from src.service.ingest_service import ingest_event
 from src.service.issuer import ALLOWED_ISSUE_ROLES, issue_forecast, replay_forecast
+from src.service.scheduler import run_qc_patrol, run_scheduled_forecast
 from src.service.scheme import (
     activate_scheme,
     add_scheme,
@@ -495,24 +496,24 @@ def _render_ensemble_fan(payload: dict[str, Any]) -> bytes:
     guar_flow = float(risk.get("guarantee_flow", 900.0))
 
     if _HAS_CJK_FONT:
-        l90 = "90% 置信区间 (P5–P95)"
-        l50 = "50% 置信区间 (P25–P75)"
+        l90 = "90% 情景分位区间 (P5–P95)"
+        l50 = "50% 情景分位区间 (P25–P75)"
         lp50 = "中位数 (P50)"
         lobs = "基准实测流量"
         lw, lg = f"警戒流量 ({warn_flow:.0f} m³/s)", f"保证流量 ({guar_flow:.0f} m³/s)"
         title = (
-            f"集合预报置信区间扇形图（{payload['ensemble_id']}，"
+            f"集合预报情景分位区间扇形图（{payload['ensemble_id']}，"
             f"{payload['member_count']} 情景）"
         )
         xlabel, ylabel = "时段序号（Δt = 6 h）", "流量 (m³/s)"
     else:
-        l90 = "90% CI (P5-P95)"
-        l50 = "50% CI (P25-P75)"
+        l90 = "90% Scenario Quantile Band (P5-P95)"
+        l50 = "50% Scenario Quantile Band (P25-P75)"
         lp50 = "Median (P50)"
         lobs = "Observed Q"
         lw, lg = f"Warning ({warn_flow:.0f} m3/s)", f"Guarantee ({guar_flow:.0f} m3/s)"
         title = (
-            f"Ensemble Forecast Fan Chart ({payload['ensemble_id']}, "
+            f"Ensemble Scenario Quantile Band ({payload['ensemble_id']}, "
             f"{payload['member_count']} members)"
         )
         xlabel, ylabel = "Time Step (dt = 6 h)", "Flow (m3/s)"
@@ -745,10 +746,43 @@ def read_ensemble(ensemble_id: str) -> dict[str, Any]:
     "/api/v1/ensembles/{ensemble_id}/fan.png",
     responses={404: {"description": "集合预报不存在"}},
     tags=["ensembles"],
-    summary="渲染集合预报置信区间扇形图 PNG（O3）",
+    summary="渲染集合预报情景分位区间扇形图 PNG（O3）",
 )
 def ensemble_fan_png(ensemble_id: str) -> Response:
     result = get_ensemble_forecast(ensemble_id)
     if result is None:
         raise HTTPException(status_code=404, detail=f"集合预报不存在: {ensemble_id}")
     return Response(content=_render_ensemble_fan(result), media_type="image/png")
+
+
+@app.post(
+    "/api/v1/qc/patrol",
+    tags=["ingestion"],
+    summary="触发 UC5 自动数据质量巡检（异常隔离并告警）",
+)
+def trigger_qc_patrol() -> dict[str, Any]:
+    return run_qc_patrol(operator="api")
+
+
+@app.get(
+    "/api/v1/qc/patrols",
+    tags=["ingestion"],
+    summary="查询历史自动质量巡检记录（UC5）",
+)
+def list_qc_patrol_items(
+    repo: RepoDependency,
+    limit: int = Query(default=20, ge=1, le=100),
+) -> dict[str, Any]:
+    return {"items": repo.list_qc_patrols(limit=limit)}
+
+
+@app.post(
+    "/api/v1/scheduler/trigger",
+    status_code=201,
+    tags=["forecasts"],
+    summary="触发一次 M2 自主定时起报",
+)
+def trigger_scheduled_forecast(
+    event_id: str | None = Query(default=None, description="可选指定场次"),
+) -> dict[str, Any]:
+    return run_scheduled_forecast(event_id=event_id, operator="scheduler-manual")

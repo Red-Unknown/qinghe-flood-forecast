@@ -112,6 +112,18 @@ CREATE TABLE IF NOT EXISTS ensembles (
     created_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS qc_patrol_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    patrol_id TEXT UNIQUE,
+    scanned_files INTEGER,
+    passed_files INTEGER,
+    failed_files INTEGER,
+    alerts_sent INTEGER,
+    elapsed_ms REAL,
+    detail_json TEXT,
+    ts TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_raw_events_event_id ON raw_events(event_id);
 CREATE INDEX IF NOT EXISTS idx_events_event_id ON events(event_id);
 CREATE INDEX IF NOT EXISTS idx_forecasts_forecast_id ON forecasts(forecast_id);
@@ -122,6 +134,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_log_target_id ON audit_log(target_id);
 CREATE INDEX IF NOT EXISTS idx_alerts_forecast_id ON alerts(forecast_id);
 CREATE INDEX IF NOT EXISTS idx_alert_notifications_forecast_id ON alert_notifications(forecast_id);
 CREATE INDEX IF NOT EXISTS idx_ensembles_created_at ON ensembles(created_at);
+CREATE INDEX IF NOT EXISTS idx_qc_patrol_runs_ts ON qc_patrol_runs(ts);
 
 -- 原始报文与审计日志只增不改不删：任何 UPDATE / DELETE 均直接中止。
 CREATE TRIGGER IF NOT EXISTS trg_raw_events_no_update

@@ -360,11 +360,11 @@ def ensemble_exp(cfg: dict, prm: dict[str, float], events: list[dict]) -> None:
     fig, ax = plt.subplots(figsize=(10, 5))
     ax.fill_between(
         xs, [b["p05"] for b in bands], [b["p95"] for b in bands],
-        color="#93c5fd", alpha=0.45, label="90% 置信区间 (P5–P95)",
+        color="#93c5fd", alpha=0.45, label="90% 情景分位区间 (P5–P95)",
     )
     ax.fill_between(
         xs, [b["p25"] for b in bands], [b["p75"] for b in bands],
-        color="#3b82f6", alpha=0.35, label="50% 置信区间 (P25–P75)",
+        color="#3b82f6", alpha=0.35, label="50% 情景分位区间 (P25–P75)",
     )
     ax.plot(xs, [b["p50"] for b in bands], color="#1d4ed8", lw=2.0, label="中位数 (P50)")
     ax.plot(xs, target["q"], color="#111827", lw=1.6, ls=":", label="基准实测流量")

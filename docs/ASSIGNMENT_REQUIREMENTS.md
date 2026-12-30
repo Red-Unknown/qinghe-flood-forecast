@@ -101,13 +101,14 @@
 | **一期分析** | 过程线对比图、DC/RMSE、一页误差分析、敏感性分析、异参同效讨论 | `docs/REPORT.md` 第 2~3 节 + `figures/hydrographs.png`、`figures/sensitivity.png`、`figures/equifinality.png` | ✅ 通过 |
 | **二期交付 ①** | 可运行系统：`Dockerfile + compose`，一条命令拉起 | `Dockerfile`（非 root uid 10001）、`compose.yaml`；本机 Docker 29.4.2 实测 `docker compose up -d --build` + `/health` 正常 | ✅ 实测通过 |
 | **二期交付 ②** | 代码仓库：完整 Git 历史与 CI 配置 | 公开仓库 <https://github.com/Red-Unknown/qinghe-flood-forecast> + `.github/workflows/ci.yml` | ✅ 已推送 |
-| **二期交付 ③** | 文档包：SRS + OpenAPI + README + 运维手册 | `docs/SRS.md`、`docs/openapi.yaml`（21 路径/24 操作）、`README.md`、`docs/OPS_MANUAL.md` + 本文档 | ✅ 通过 |
-| **二期交付 ④** | 演示数据：黄金数据集与测试报告 | `tests/regression/golden.json` + `tests/regression.py`（四场 DC 偏差 `+0.000000`）+ `pytest` 90 passed | ✅ 通过 |
+| **二期交付 ③** | 文档包：SRS + OpenAPI + README + 运维手册 | `docs/SRS.md`、`docs/openapi.yaml`（24 路径/27 操作）、`README.md`、`docs/OPS_MANUAL.md` + 本文档 | ✅ 通过 |
+| **二期交付 ④** | 演示数据：黄金数据集与测试报告 | `tests/regression/golden.json` + `tests/regression.py`（四场 DC 偏差 `+0.000000`）+ `pytest` 92 passed | ✅ 通过 |
 | **必做 M1** | 数据入库与质控（读包、入库、缺测/异常标记） | `POST /api/v1/ingest`（支持文件路径与在线文本），6 类质控，默认严格模式 400 拦截并保留 `raw_events` | ✅ 通过 |
-| **必做 M2** | 预报流水线（一键/定时起报、模型服务、过程线） | `POST /api/v1/forecasts`（sync 201 / async 202）+ `src/service/pipeline.py` + APScheduler 300s 巡检 | ✅ 通过 |
+| **必做 M2** | 预报流水线（一键/定时起报、模型服务、过程线） | `POST /api/v1/forecasts`（sync 201 / async 202）+ `POST /api/v1/scheduler/trigger` 自主定时起报 + `src/service/pipeline.py` | ✅ 通过 |
 | **必做 M3** | 结果管理（列表查询、过程线对比图可叠加实测） | `GET /api/v1/forecasts` + 单场 PNG/SVG + 跨方案 `compare` / `compare.png` + 工作台多选叠图 | ✅ 通过 |
 | **必做 M4** | 方案管理（参数集版本化、增删与切换） | `GET/POST /api/v1/schemes` + `/activate` 热切换 + `DELETE` 归档删除（历史回放保留） | ✅ 通过 |
 | **必做 M5** | 留痕（输入快照 + 版本 + 操作记录 + 可回放） | 五件套快照 + HMAC-SHA256 签名 + `issue`（403/200）+ `replay`（`identical=True`, `max_abs_diff=0.0`）+ append-only 触发器 | ✅ 通过 |
+| **用例 UC5** | 自动质量巡检（定时质控、异常隔离、5 min 内告警） | `src/service/scheduler.py:run_qc_patrol()` + `POST /api/v1/qc/patrol` + `GET /api/v1/qc/patrols` + `qc_patrol_runs`（10 表）；实测 141 ms 隔离并 P1 告警 | ✅ 实测通过 |
 | **选做 O1** | 实时校正：用实测流量滚动修正状态 | `src/core/correction.py` + `POST /api/v1/corrections/run`；严格因果反馈，RMSE 最高降 **48.69%** | ✅ 完整闭环 |
 | **选做 O2** | 预警推送：超警自动判别 + 消息通知 | `src/service/alerts.py` + `GET /api/v1/alerts` + `POST /api/v1/alerts/{id}/notify`（`inbox_log` + `webhook` 双通道留痕） | ✅ 完整闭环 |
 | **选做 O3** | 集合预报：多情景并行 + 置信区间展示 | `src/core/ensemble.py` + `POST /api/v1/ensembles`（15 情景多线程并行）+ `/fan.png`（超警 86.7%，超保 40.0%） | ✅ 完整闭环 |
