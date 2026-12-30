@@ -1,0 +1,2 @@
+# Keep the frozen golden calibration file byte-identical across Windows and Linux CI
+params/qinghe/calib-v1.yaml text eol=crlf
