@@ -24,5 +24,11 @@ jobs:
         run: python -m pytest tests/contract tests/e2e -q
       - name: 检验场次隔离守卫
         run: python scripts/check_event4_isolation.py
+      - name: 接口契约对齐校验
+        run: python scripts/check_openapi.py
+      - name: Mermaid 与文档交叉校验
+        run: |
+          python scripts/check_mermaid.py
+          python scripts/check_docs.py
       - name: 工作台守门
         run: python harness/check_workbench.py

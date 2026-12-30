@@ -336,13 +336,140 @@ class Repository:
         threshold: float,
         value: float,
         ts: str,
-    ) -> None:
+    ) -> int:
         with self._conn:
-            self._conn.execute(
+            cur = self._conn.execute(
                 "INSERT INTO alerts (forecast_id, level, threshold, value, ts) "
                 "VALUES (?, ?, ?, ?, ?)",
                 (forecast_id, level, threshold, value, ts),
             )
+            return int(cur.lastrowid)
+
+    def list_alerts(
+        self,
+        forecast_id: str | None = None,
+        level: str | None = None,
+        limit: int = 50,
+    ) -> list[dict]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if forecast_id is not None:
+            clauses.append("forecast_id = ?")
+            params.append(forecast_id)
+        if level is not None:
+            clauses.append("level = ?")
+            params.append(level)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        cur = self._conn.execute(
+            f"SELECT * FROM alerts{where} ORDER BY id DESC LIMIT ?",
+            (*params, limit),
+        )
+        return [dict(row) for row in cur.fetchall()]
+
+    def insert_notification(
+        self,
+        alert_id: int | None,
+        forecast_id: str,
+        level: str,
+        channel: str,
+        target: str,
+        status: str,
+        message: str,
+        response_code: int | None = None,
+        error: str | None = None,
+        ts: str | None = None,
+    ) -> int:
+        with self._conn:
+            cur = self._conn.execute(
+                "INSERT INTO alert_notifications (alert_id, forecast_id, level, channel, "
+                "target, status, message, response_code, error, ts) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    alert_id,
+                    forecast_id,
+                    level,
+                    channel,
+                    target,
+                    status,
+                    message,
+                    response_code,
+                    error,
+                    ts or _now(),
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def list_notifications(
+        self,
+        forecast_id: str | None = None,
+        limit: int = 50,
+    ) -> list[dict]:
+        if forecast_id is not None:
+            cur = self._conn.execute(
+                "SELECT * FROM alert_notifications WHERE forecast_id = ? "
+                "ORDER BY id DESC LIMIT ?",
+                (forecast_id, limit),
+            )
+        else:
+            cur = self._conn.execute(
+                "SELECT * FROM alert_notifications ORDER BY id DESC LIMIT ?",
+                (limit,),
+            )
+        return [dict(row) for row in cur.fetchall()]
+
+    def save_ensemble(
+        self,
+        ensemble_id: str,
+        base_event_id: str,
+        scheme_id: str,
+        param_version: str,
+        member_count: int,
+        exceed_warning_prob: float,
+        exceed_guarantee_prob: float,
+        result_path: str,
+        created_at: str | None = None,
+    ) -> None:
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO ensembles (ensemble_id, base_event_id, scheme_id, "
+                "param_version, member_count, exceed_warning_prob, "
+                "exceed_guarantee_prob, result_path, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(ensemble_id) DO UPDATE SET "
+                "base_event_id = excluded.base_event_id, "
+                "scheme_id = excluded.scheme_id, "
+                "param_version = excluded.param_version, "
+                "member_count = excluded.member_count, "
+                "exceed_warning_prob = excluded.exceed_warning_prob, "
+                "exceed_guarantee_prob = excluded.exceed_guarantee_prob, "
+                "result_path = excluded.result_path, "
+                "created_at = excluded.created_at",
+                (
+                    ensemble_id,
+                    base_event_id,
+                    scheme_id,
+                    param_version,
+                    member_count,
+                    exceed_warning_prob,
+                    exceed_guarantee_prob,
+                    result_path,
+                    created_at or _now(),
+                ),
+            )
+
+    def get_ensemble(self, ensemble_id: str) -> dict | None:
+        cur = self._conn.execute(
+            "SELECT * FROM ensembles WHERE ensemble_id = ?", (ensemble_id,)
+        )
+        row = cur.fetchone()
+        return dict(row) if row is not None else None
+
+    def list_ensembles(self, limit: int = 20) -> list[dict]:
+        cur = self._conn.execute(
+            "SELECT * FROM ensembles ORDER BY created_at DESC, ensemble_id DESC LIMIT ?",
+            (limit,),
+        )
+        return [dict(row) for row in cur.fetchall()]
 
     def close(self) -> None:
         self._conn.close()

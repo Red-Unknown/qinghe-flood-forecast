@@ -22,10 +22,14 @@ data_source:
   params_initial: "params_initial.csv"
   events_index: "events_index.csv"
   events_dir: "events"
+  ensemble_scenarios: "集合预报情景.csv"
+  flood_thresholds: "防汛特征值.csv"
   # 率定/检验事件白名单：calibration 之外的一切事件均不得进入目标函数
   calibration: [event1, event2, event3]
   validation: [event4]
 
 business:
   warning_flow: 500.0      # 警戒流量 m³/s（防汛特征值.csv）
+  warning_water_level: 28.0
   guarantee_flow: 900.0    # 保证流量 m³/s
+  guarantee_water_level: 29.5

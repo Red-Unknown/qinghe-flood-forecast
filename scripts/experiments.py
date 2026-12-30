@@ -25,6 +25,8 @@ if str(ROOT) not in sys.path:
 
 from src.cli.evaluate import evaluate_event, event_metrics, simulate_event  # noqa: E402
 from src.core.config import PROJECT_ROOT, event_path, load_basin_config, load_params  # noqa: E402
+from src.core.correction import simulate_rolling_correction  # noqa: E402
+from src.core.ensemble import shift_and_scale_rain, summarize_ensemble  # noqa: E402
 from src.core.metrics import dc_coefficient  # noqa: E402
 from src.core.simulate import simulate  # noqa: E402
 
@@ -248,6 +250,162 @@ def equifinality(cfg: dict, events: list[dict], u_conv: float, dt_h: float) -> N
     print("已写出 equifinality.csv / equifinality.png")
 
 
+def realtime_correction_exp(cfg: dict, events: list[dict]) -> None:
+    """O1 实验：在率定场次 event2 上对比开环与滚动实时校正。"""
+    u_conv = float(cfg["basin"]["u_conv"])
+    dt_h = float(cfg["basin"]["dt_h"])
+    target = next(ev for ev in events if ev["id"] == "event2")
+    prm_init = load_params("params/qinghe/initial.yaml")
+    prm_calib = load_params(MAIN_PARAMS)
+
+    cases = [
+        ("initial_params", prm_init, dict(target["state0"]), 0.35),
+        (
+            "calib_dry_bias_0.5x",
+            prm_calib,
+            {
+                **target["state0"],
+                "WU": target["state0"]["WU"] * 0.5,
+                "WL": target["state0"]["WL"] * 0.5,
+                "WD": target["state0"]["WD"] * 0.5,
+                "S": target["state0"]["S"] * 0.5,
+            },
+            0.35,
+        ),
+    ]
+    summary_rows: list[dict] = []
+    fig, axes = plt.subplots(1, 2, figsize=(13, 5))
+    for ax, (label, prm, st0, gain) in zip(axes, cases, strict=True):
+        out = simulate_rolling_correction(
+            target["p"], target["em"], target["q"], prm, st0,
+            gain=gain, u_conv=u_conv, dt_h=dt_h,
+        )
+        steps = np.arange(len(target["q"]))
+        ax.plot(steps, target["q"], color="#111827", lw=1.8, label="实测流量")
+        ax.plot(steps, out["q_open"], color="#94a3b8", lw=1.6, ls="--", label="开环基线")
+        ax.plot(steps, out["q_corr"], color="#dc2626", lw=1.6, label="实时校正 (gain=0.35)")
+        mo, mc, imp = out["metrics_open"], out["metrics_corrected"], out["improvement"]
+        ax.set_title(
+            f"{label}\nDC: {mo['dc']:.4f} → {mc['dc']:.4f} | "
+            f"RMSE 降幅: {imp['rmse_reduction_pct']:.1f}%"
+        )
+        ax.set_xlabel("时段序号（Δt = 6 h）")
+        ax.set_ylabel("流量 (m³/s)")
+        ax.grid(alpha=0.2)
+        ax.legend(fontsize=8)
+        summary_rows.append(
+            {
+                "case": label,
+                "gain": gain,
+                "dc_open": round(float(mo["dc"]), 6),
+                "dc_corr": round(float(mc["dc"]), 6),
+                "rmse_open": round(float(mo["rmse"]), 6),
+                "rmse_corr": round(float(mc["rmse"]), 6),
+                "rmse_reduction_pct": round(float(imp["rmse_reduction_pct"]), 2),
+            }
+        )
+    fig.suptitle("O1 实时滚动校正效果对比（基准场次 event2，严格因果反馈）", fontsize=13)
+    fig.tight_layout()
+    fig.savefig(FIG / "realtime_correction.png", dpi=160)
+    plt.close(fig)
+
+    cols = [
+        "case", "gain", "dc_open", "dc_corr", "rmse_open", "rmse_corr", "rmse_reduction_pct"
+    ]
+    with (FIG / "realtime_correction.csv").open("w", encoding="utf-8-sig", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=cols)
+        writer.writeheader()
+        writer.writerows(summary_rows)
+    print("已写出 realtime_correction.png / realtime_correction.csv")
+
+
+def ensemble_exp(cfg: dict, prm: dict[str, float], events: list[dict]) -> None:
+    """O3 实验：运行数据包 15 个降雨情景集合预报并绘制置信区间扇形图。"""
+    ds = cfg["data_source"]
+    u_conv = float(cfg["basin"]["u_conv"])
+    dt_h = float(cfg["basin"]["dt_h"])
+    business = cfg["business"]
+    sc_path = PROJECT_ROOT / ds["root"] / ds["ensemble_scenarios"]
+    sc_df = pd.read_csv(sc_path, encoding=ds["encoding"])
+    base_id = str(sc_df.iloc[0]["基准场次"])
+    target = next(ev for ev in events if ev["id"] == base_id)
+
+    members: list[dict] = []
+    for _, row in sc_df.iterrows():
+        scale = float(row["降雨缩放系数"])
+        shift = int(row["雨型时移(时段)"])
+        rain = shift_and_scale_rain(target["p"], scale, shift)
+        q_sim = np.asarray(
+            simulate(rain, target["em"], prm, target["state0"], u_conv=u_conv, dt_h=dt_h).Q,
+            dtype=float,
+        )
+        peak_q = float(np.max(q_sim))
+        members.append(
+            {
+                "scenario_id": str(row["情景编号"]),
+                "rain_scale": scale,
+                "shift_steps": shift,
+                "total_rain_mm": round(float(np.sum(rain)), 2),
+                "peak_q": round(peak_q, 2),
+                "exceed_warning": peak_q >= float(business["warning_flow"]),
+                "exceed_guarantee": peak_q >= float(business["guarantee_flow"]),
+                "q_sim": q_sim,
+            }
+        )
+
+    summary = summarize_ensemble(members, target["q"], business)
+    bands = summary["bands"]
+    risk = summary["risk"]
+    xs = [int(b["step"]) for b in bands]
+    fig, ax = plt.subplots(figsize=(10, 5))
+    ax.fill_between(
+        xs, [b["p05"] for b in bands], [b["p95"] for b in bands],
+        color="#93c5fd", alpha=0.45, label="90% 置信区间 (P5–P95)",
+    )
+    ax.fill_between(
+        xs, [b["p25"] for b in bands], [b["p75"] for b in bands],
+        color="#3b82f6", alpha=0.35, label="50% 置信区间 (P25–P75)",
+    )
+    ax.plot(xs, [b["p50"] for b in bands], color="#1d4ed8", lw=2.0, label="中位数 (P50)")
+    ax.plot(xs, target["q"], color="#111827", lw=1.6, ls=":", label="基准实测流量")
+    ax.axhline(
+        float(business["warning_flow"]), color="#d97706", ls="--", lw=1.2,
+        label=f"警戒流量 ({business['warning_flow']:.0f} m³/s)",
+    )
+    ax.axhline(
+        float(business["guarantee_flow"]), color="#dc2626", ls="--", lw=1.2,
+        label=f"保证流量 ({business['guarantee_flow']:.0f} m³/s)",
+    )
+    ax.set_title(
+        f"O3 集合预报扇形图（{base_id}，15 情景）  "
+        f"超警={risk['exceed_warning_prob']*100:.1f}%  "
+        f"超保={risk['exceed_guarantee_prob']*100:.1f}%  "
+        f"90%覆盖={risk['obs_coverage_90']*100:.1f}%"
+    )
+    ax.set_xlabel("时段序号（Δt = 6 h）")
+    ax.set_ylabel("流量 (m³/s)")
+    ax.grid(alpha=0.2)
+    ax.legend(loc="upper right", fontsize=8)
+    fig.tight_layout()
+    fig.savefig(FIG / "ensemble_fan.png", dpi=160)
+    plt.close(fig)
+
+    cols = [
+        "scenario_id", "rain_scale", "shift_steps", "total_rain_mm",
+        "peak_q", "exceed_warning", "exceed_guarantee",
+    ]
+    with (FIG / "ensemble_summary.csv").open("w", encoding="utf-8-sig", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=cols)
+        writer.writeheader()
+        for member in members:
+            writer.writerow({k: member[k] for k in cols})
+    print(
+        f"已写出 ensemble_fan.png / ensemble_summary.csv "
+        f"(超警={risk['exceed_warning_prob']*100:.1f}%, "
+        f"超保={risk['exceed_guarantee_prob']*100:.1f}%)"
+    )
+
+
 def main() -> None:
     FIG.mkdir(parents=True, exist_ok=True)
     cfg = load_basin_config()
@@ -260,6 +418,8 @@ def main() -> None:
     metrics_table(cfg, prm)
     sensitivity(cfg, prm, events)
     equifinality(cfg, events, u_conv, dt_h)
+    realtime_correction_exp(cfg, events)
+    ensemble_exp(cfg, prm, events)
     print("全部实验产物已写入 figures/")
 
 

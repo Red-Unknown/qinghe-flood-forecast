@@ -21,3 +21,21 @@ runtime:
   figures_root: "figures"
   sign_key_env: "QINGHE_SIGN_KEY"
   default_sign_key: "qinghe-local-dev-key"   # 仅本地开发；生产必须由环境变量覆盖
+
+realtime_correction:
+  default_gain: 0.35
+  min_gain: 0.0
+  max_gain: 1.0
+  default_lead_steps: 1
+  warmup_steps: 2
+  free_water_weight: 0.15
+
+notifications:
+  enabled: true
+  webhook_url_env: "QINGHE_ALERT_WEBHOOK"
+  timeout_sec: 3.0
+  channels: ["inbox_log", "webhook"]
+
+ensemble:
+  default_max_workers: 4
+  confidence_levels: [0.5, 0.9]

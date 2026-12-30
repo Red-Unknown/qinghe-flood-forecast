@@ -105,7 +105,7 @@
 
 ## 5. 外部接口（REST 契约）
 
-以下为 12 个路径、14 个操作的完整清单；请求体、响应码与字段定义以 `docs/openapi.yaml`（OpenAPI 3.0.3）为唯一事实来源，本表只列方法、路径与用途。开发期 CORS 允许所有来源，生产部署前应收紧 `allow_origins`。
+以下为 18 个路径、21 个操作的完整清单；请求体、响应码与字段定义以 `docs/openapi.yaml`（OpenAPI 3.0.3）为唯一事实来源，本表只列方法、路径与用途。开发期 CORS 允许所有来源，生产部署前应收紧 `allow_origins`。
 
 | 序号 | 方法 | 路径 | 用途 |
 |---|---|---|---|
@@ -123,6 +123,15 @@
 | 12 | POST | `/api/v1/forecasts/{forecast_id}/issue` | 签发预报并生成快照签名；非 validator/admin 返回 403。 |
 | 13 | POST | `/api/v1/forecasts/{forecast_id}/replay` | 重放并校验 `identical` 与 `max_abs_diff`。 |
 | 14 | GET | `/api/v1/forecasts/{forecast_id}/audit` | 读取该预报的审计日志条目。 |
+| 15 | POST | `/api/v1/corrections/run` | O1 实时滚动校正，返回开环/校正对比过程线与精度提升。 |
+| 16 | GET | `/api/v1/alerts` | O2 查询超警记录及多通道推送回执。 |
+| 17 | POST | `/api/v1/alerts/{forecast_id}/notify` | O2 手动补发或测试指定预报的预警 Webhook 推送。 |
+| 18 | POST | `/api/v1/ensembles` | O3 并行演算 15 个降雨情景并生成置信区间与超警概率。 |
+| 19 | GET | `/api/v1/ensembles` | O3 列出历史集合预报运行记录。 |
+| 20 | GET | `/api/v1/ensembles/{ensemble_id}` | O3 按编号读取集合预报完整结果。 |
+| 21 | GET | `/api/v1/ensembles/{ensemble_id}/fan.png` | O3 渲染 50%/90% 置信区间扇形图 PNG。 |
+
+此外，`GET /`（不含在 OpenAPI 业务契约内）托管 **O4 预报值班工作台**离线单页界面，通过上述 REST 接口串联 M1~M5 与 O1~O3 全流程。
 
 错误语义：`ValueError → 400`、`PermissionError → 403`、`KeyError/FileNotFoundError → 404`、参数校验失败 `→ 422`、其他 `→ 500`。
 

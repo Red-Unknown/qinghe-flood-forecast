@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 from pathlib import Path
 from typing import Any
@@ -29,21 +30,39 @@ def _active_issues(issues: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [issue for issue in issues if not issue.get("repaired")]
 
 
-def ingest_event(event_id: str, csv_path: str, strict: bool = True) -> dict[str, Any]:
+def ingest_event(
+    event_id: str,
+    csv_path: str | None = None,
+    strict: bool = True,
+    csv_content: str | None = None,
+) -> dict[str, Any]:
     """摄取一场洪水数据，返回行数、质量标记分布与质控问题清单。
+
+    支持两种输入：
+    - ``csv_path``：服务器本地文件路径；
+    - ``csv_content``：直接提交的 CSV 文本（便于 Web 工作台在线演示质控拦截）。
 
     ``strict=True``（默认）时，除"短时缺测已插补"外任何质控问题都拒绝入表，
     原始报文仍先归档，并在错误信息里给出行号定位；``strict=False`` 供排查
     使用，问题行被剔除、其余行入库。
     """
-    raw_df = read_event_csv(csv_path)
+    if csv_content is not None:
+        payload_text = csv_content.lstrip("\ufeff")
+        payload_bytes = payload_text.encode("utf-8")
+        raw_df = pd.read_csv(io.StringIO(payload_text))
+        source_uri = f"inline:{event_id}.csv"
+    elif csv_path:
+        raw_df = read_event_csv(csv_path)
+        payload_bytes = Path(csv_path).read_bytes()
+        payload_text = payload_bytes.decode("utf-8-sig")
+        source_uri = str(csv_path)
+    else:
+        raise ValueError("必须提供 csv_path 或 csv_content 其中之一")
+
     mech_cfg = load_mechanics_config()
     # 始终以 strict=False 运行，先拿到完整问题清单再决定是否拒收；
     # 这样被拒收的报文也能连同 issues_json 一起留档。
     clean_df, issues, _ = validate_event(raw_df, strict=False, cfg=mech_cfg)
-
-    payload_bytes = Path(csv_path).read_bytes()
-    payload_text = payload_bytes.decode("utf-8-sig")
     payload_sha256 = hashlib.sha256(payload_bytes).hexdigest()
 
     quality_flags = [int(value) for value in clean_df["quality_flag"]]
@@ -52,7 +71,7 @@ def ingest_event(event_id: str, csv_path: str, strict: bool = True) -> dict[str,
 
     raw_id = repo.insert_raw_event(
         event_id,
-        str(csv_path),
+        source_uri,
         payload_text,
         payload_sha256,
         raw_quality_flag,

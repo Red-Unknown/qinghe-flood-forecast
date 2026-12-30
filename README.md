@@ -23,7 +23,7 @@ flowchart TD
     L5 -->|过程线 PNG SVG 与 JSON 导出| 用户
 ```
 
-五层职责：接入层解析 `utf-8-sig` 原始 CSV 并做缺测/负值/乱序/间隔/泰森/重复六类质控；仓储层用接口抽象隔离单文件 SQLite；模型服务层调用纯函数核心并管理快照；应用层编排预报、方案、签发、重放与审计；最外层以 FastAPI 暴露 14 个操作并导出 PNG/SVG/JSON。
+五层职责：接入层解析 `utf-8-sig` 原始 CSV 并做缺测/负值/乱序/间隔/泰森/重复六类质控；仓储层用接口抽象隔离单文件 SQLite；模型服务层调用纯函数核心并管理快照；应用层编排预报、方案、签发、重放、审计以及实时校正（O1）、预警推送（O2）与集合预报（O3）；最外层以 FastAPI 暴露 21 个操作、导出 PNG/SVG/JSON，并在 `/` 托管离线 Web 值班工作台（O4）。
 
 ## 目录结构说明
 
@@ -111,13 +111,13 @@ PowerShell 用 `$env:PYTHONUTF8="1"`、`$env:PYTHONIOENCODING="utf-8"` 替代 `s
 质量门禁与回归：
 
 ```bash
-python -m pytest tests -q                        # 72 passed
+python -m pytest tests -q                        # 86 passed
 python -m ruff check .                           # All checks passed
 python -m flake8 src tests --max-line-length=100 # clean
 python tests/regression.py                       # 四场 DC 偏差 0.000000
 python scripts/check_event4_isolation.py         # 检验场次隔离
 python harness/check_workbench.py                # 工作台守门
-python scripts/check_openapi.py                  # 契约对齐：12 paths / 14 ops
+python scripts/check_openapi.py                  # 契约对齐：18 paths / 21 ops
 python scripts/check_mermaid.py                  # Mermaid 结构校验
 python scripts/check_docs.py                     # 文档交叉校验
 ```
@@ -133,7 +133,7 @@ python -m src.cli.evaluate --event event4 --params params/qinghe/calib-v1.yaml -
 
 ## 接口一览
 
-完整请求/响应契约见 `docs/openapi.yaml`（OpenAPI 3.0.3，12 个路径、14 个操作）。
+完整请求/响应契约见 `docs/openapi.yaml`（OpenAPI 3.0.3，18 个路径、21 个操作；另有 `GET /` 托管离线 Web 工作台）。
 
 | 方法 | 路径 | 用途 |
 |---|---|---|
@@ -151,6 +151,14 @@ python -m src.cli.evaluate --event event4 --params params/qinghe/calib-v1.yaml -
 | POST | `/api/v1/forecasts/{forecast_id}/issue` | 签发预报，validator/admin 之外 403 |
 | POST | `/api/v1/forecasts/{forecast_id}/replay` | 重放并校验一致性与签名 |
 | GET | `/api/v1/forecasts/{forecast_id}/audit` | 读取该预报的审计日志 |
+| POST | `/api/v1/corrections/run` | O1 实时滚动校正（严格因果状态反馈） |
+| GET | `/api/v1/alerts` | O2 查询超警记录与推送回执 |
+| POST | `/api/v1/alerts/{forecast_id}/notify` | O2 手动补发或测试预警 Webhook 推送 |
+| POST | `/api/v1/ensembles` | O3 并行演算 15 个降雨情景集合预报 |
+| GET | `/api/v1/ensembles` | O3 列出历史集合预报记录 |
+| GET | `/api/v1/ensembles/{ensemble_id}` | O3 按编号读取集合预报完整结果 |
+| GET | `/api/v1/ensembles/{ensemble_id}/fan.png` | O3 渲染集合预报置信区间扇形图 PNG |
+| GET | `/` | O4 预报值班工作台单页 Web 界面（离线无外部 CDN） |
 
 ## 交付物清单
 

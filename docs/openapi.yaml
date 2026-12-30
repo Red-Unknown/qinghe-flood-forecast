@@ -19,6 +19,12 @@ tags:
     description: 预报方案管理
   - name: audit
     description: 审计日志
+  - name: corrections
+    description: 实时滚动校正（O1）
+  - name: alerts
+    description: 超警记录与推送回执（O2）
+  - name: ensembles
+    description: 集合预报并行演算与置信区间（O3）
 
 paths:
   /health:
@@ -466,6 +472,144 @@ paths:
         '422':
           $ref: '#/components/responses/ValidationError'
 
+  /api/v1/corrections/run:
+    post:
+      tags: [corrections]
+      summary: 运行实时滚动校正（O1）
+      operationId: corrections_run
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CorrectionRequest'
+      responses:
+        '200':
+          description: 实时校正结果与前后指标对比
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/alerts:
+    get:
+      tags: [alerts]
+      summary: 查询超警记录与推送回执（O2）
+      operationId: read_alerts
+      parameters:
+        - name: forecast_id
+          in: query
+          required: false
+          schema: {type: string, nullable: true}
+        - name: level
+          in: query
+          required: false
+          schema: {type: string, nullable: true}
+        - name: limit
+          in: query
+          required: false
+          schema: {type: integer, default: 50, minimum: 1, maximum: 200}
+      responses:
+        '200':
+          description: 超警记录与通知回执
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/alerts/{forecast_id}/notify:
+    post:
+      tags: [alerts]
+      summary: 手动补发/测试预警推送（O2）
+      operationId: notify_alerts
+      parameters:
+        - $ref: '#/components/parameters/ForecastId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AlertNotifyRequest'
+      responses:
+        '200':
+          description: 推送回执列表
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/ensembles:
+    post:
+      tags: [ensembles]
+      summary: 运行 15 情景并行集合预报（O3）
+      operationId: create_ensemble
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnsembleCreateRequest'
+      responses:
+        '201':
+          description: 集合预报计算完成
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    get:
+      tags: [ensembles]
+      summary: 列出历史集合预报（O3）
+      operationId: read_ensembles
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema: {type: integer, default: 20, minimum: 1, maximum: 100}
+      responses:
+        '200':
+          description: 历史集合预报列表
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/ensembles/{ensemble_id}:
+    get:
+      tags: [ensembles]
+      summary: 按编号读取集合预报（O3）
+      operationId: read_ensemble
+      parameters:
+        - name: ensemble_id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: 集合预报完整结果
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/ensembles/{ensemble_id}/fan.png:
+    get:
+      tags: [ensembles]
+      summary: 渲染集合预报置信区间扇形图 PNG（O3）
+      operationId: ensemble_fan_png
+      parameters:
+        - name: ensemble_id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: 扇形图 PNG 图片
+          content:
+            image/png:
+              schema: {type: string, format: binary}
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
 components:
   parameters:
     ForecastId:
@@ -536,10 +680,11 @@ components:
               type: {type: string}
     IngestRequest:
       type: object
-      required: [event_id, csv_path]
+      required: [event_id]
       properties:
         event_id: {type: string, minLength: 1, description: 场次编号, example: event1}
-        csv_path: {type: string, minLength: 1, description: CSV 路径, example: tests/data/event1_正常.csv}
+        csv_path: {type: string, nullable: true, default: null, description: CSV 路径, example: tests/data/event1_正常.csv}
+        csv_content: {type: string, nullable: true, default: null, description: 可选 CSV 文本}
         strict: {type: boolean, default: true, description: 严格模式：除短时缺测插补外任何质控问题都拒绝入表}
     IngestResult:
       type: object
@@ -683,3 +828,23 @@ components:
         snapshot_id: {type: string, nullable: true, example: snap-20261124-001}
         signature: {type: string, nullable: true, example: a3f5c9e1b2d4}
         detail_json: {type: string, example: '{}'}
+    CorrectionRequest:
+      type: object
+      required: [event_id]
+      properties:
+        event_id: {type: string, minLength: 1, example: event2}
+        scheme_id: {type: string, nullable: true, default: null}
+        gain: {type: number, nullable: true, default: null, minimum: 0.0, maximum: 1.0}
+        lead_steps: {type: integer, default: 1, minimum: 1, maximum: 8}
+        state_bias_scale: {type: number, default: 1.0, exclusiveMinimum: 0.0, maximum: 2.0}
+        operator: {type: string, default: system, minLength: 1}
+    AlertNotifyRequest:
+      type: object
+      properties:
+        webhook_url: {type: string, nullable: true, default: null}
+    EnsembleCreateRequest:
+      type: object
+      properties:
+        scheme_id: {type: string, nullable: true, default: null}
+        max_workers: {type: integer, nullable: true, default: null, minimum: 1, maximum: 16}
+        operator: {type: string, default: system, minLength: 1}

@@ -18,6 +18,12 @@ EXPECTED_PATHS = {
     "/api/v1/forecasts/{forecast_id}/hydrograph.svg",
     "/api/v1/schemes",
     "/api/v1/schemes/{scheme_id}/activate",
+    "/api/v1/corrections/run",
+    "/api/v1/alerts",
+    "/api/v1/alerts/{forecast_id}/notify",
+    "/api/v1/ensembles",
+    "/api/v1/ensembles/{ensemble_id}",
+    "/api/v1/ensembles/{ensemble_id}/fan.png",
 }
 
 
@@ -116,3 +122,33 @@ def test_openapi_contains_contract_paths(api_client):
     assert response.status_code == 200
     paths = set(response.json()["paths"])
     assert EXPECTED_PATHS <= paths
+
+
+def test_web_workbench_index_returns_html(api_client):
+    """GET / 返回 O4 Web 工作台 HTML 页面。"""
+    response = api_client.get("/")
+    assert response.status_code == 200
+    assert "text/html" in response.headers.get("content-type", "")
+    assert "青河流域洪水预报值班工作台" in response.text
+
+
+def test_ingest_inline_dirty_csv_returns_400(api_client, isolated_repo):
+    """在线提交含负值的 CSV 文本应返回 400 且不写 events 表。"""
+    dirty_csv = "\n".join([
+        "时间,P_青岭(mm),P_石林(mm),P_溪口(mm),P_龙潭(mm),P_白沙(mm),P_梅溪(mm),面雨量P(mm),蒸发皿EM(mm),实测流量Q(m3/s)",
+        "2023-07-01 00:00:00,0,0,0,0,0,0,0,1.0,10.0",
+        "2023-07-01 06:00:00,-5,0,0,0,0,0,-1.1,1.0,10.5",
+    ])
+    response = api_client.post(
+        "/api/v1/ingest",
+        json={"event_id": "demo-inline", "csv_content": dirty_csv, "strict": True},
+    )
+    assert response.status_code == 400
+    assert isolated_repo.get_event_rows("demo-inline") == []
+
+
+def test_unknown_ensemble_and_alert_notify_return_404(api_client):
+    """不存在的集合预报和预警补发均按契约返回 404。"""
+    assert api_client.get("/api/v1/ensembles/no-such-ens").status_code == 404
+    assert api_client.get("/api/v1/ensembles/no-such-ens/fan.png").status_code == 404
+    assert api_client.post("/api/v1/alerts/no-such-fc/notify", json={}).status_code == 404

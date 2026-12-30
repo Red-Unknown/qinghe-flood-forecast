@@ -75,11 +75,29 @@ def isolated_repo(
     """把所有服务模块与 API 依赖切到临时库，绝不触碰真实 data/db/qinghe.db。"""
     from src.api import deps
     from src.api.app import app
-    from src.service import forecast, ingest_service, issuer, scheduler, scheme, snapshot
+    from src.service import (
+        correction_service,
+        ensemble_service,
+        forecast,
+        ingest_service,
+        issuer,
+        scheduler,
+        scheme,
+        snapshot,
+    )
 
     db_path = tmp_path / "test.sqlite"
     proxy = _ThreadLocalRepoProxy(db_path)
-    for module in (forecast, ingest_service, issuer, scheduler, scheme, snapshot):
+    for module in (
+        correction_service,
+        ensemble_service,
+        forecast,
+        ingest_service,
+        issuer,
+        scheduler,
+        scheme,
+        snapshot,
+    ):
         monkeypatch.setattr(module, "repo", proxy, raising=False)
 
     original_mech = snapshot.load_mechanics_config
@@ -90,6 +108,7 @@ def isolated_repo(
         return cfg
 
     monkeypatch.setattr(snapshot, "load_mechanics_config", _isolated_mech)
+    monkeypatch.setattr(ensemble_service, "load_mechanics_config", _isolated_mech)
 
     def _health_repo() -> Any:
         return _open_test_repository(db_path)

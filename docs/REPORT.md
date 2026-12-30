@@ -1,149 +1,198 @@
 # 青河流域洪水预报系统 实践总结报告
 
-> **模板说明**：个人分工与工程复盘为按 3~4 人角色代拟的示例内容（不写真名），提交前请替换为真实小组成员与分工。
+> 说明：本项目为河海大学《领域软件工程》课程大作业（一期引擎率定 + 二期完整系统 + 四个选做 O1~O4 全部闭环交付），采用**单人 + AI Agent 端到端独立开发**完成。全文数据均来自本地代码实测、自动化测试、Docker 容器实机运行与浏览器交互验收；青河流域及其 4 场洪水为课程虚拟教学数据，不代表真实流域。
 
-## 1. 一期模型原理
+---
 
-一期交付的是新安江模型正向引擎，位于 `src/core/`：`evapotranspire.py`、`runoff.py`、`split_sources.py`、`route.py`、`simulate.py`、`water_balance.py`、`metrics.py`、`types.py`、`config.py`。其中蒸散发、蓄满产流、三水源划分、汇流四个计算环节保持纯函数：16 个参数（K、WUM、WLM、WDM、C、B、IM、SM、EX、KI、KG、CS、CI、CG、KE、X）只读传入，7 个状态（WU、WL、WD、S、QS、QI、QG）显式返回，不做任何文件 I/O。
+## 1. 一期：把新安江模型写清楚、测明白
 
-**三层蒸散发**：蒸散发能力 EP = K·EM。若 WU + P ≥ EP，则全部由上层供给；否则先用尽上层，再按 WL 与 C·WLM 的关系决定中层供给量，不足时由深层补充且不超过 WD。函数返回 (E, EU, EL, ED)，上层按土壤水量平衡重新分配三层蓄水，不回写传入状态。
+一期做的是洪水预报的核心算账引擎（代码在 `src/core/`）。整套计算被拆成四个互不耦合的纯函数模块：**只读传入 16 个参数，显式传出 7 个状态变量，不读写任何文件或数据库**。这样拆的好处很简单——每个环节都能单独写单元测试，算错了也能立刻定位到具体某一步。
 
-**蓄满产流**：容量 WM = WUM + WLM + WDM；串层溢出 `W_over = max(W0 − WM, 0)` 直接产流、绕过土壤库；由蓄水容量曲线指数 B 求产流 R，透水面积产流 `R_perm = R − W_over`，不透水产流 `RIM = PE·IM` 直接进入地表径流，产流面积比 `FR = R_perm / PE` 供水源划分使用。
+1. **三层蒸散发（`evapotranspire.py`）**：下雨之前土壤会蒸发。模型把土分成上、下、深三层：先扣上层的水，不够再扣下层，还不够最后由深层兜底。蒸发完剩下的降雨才是真正能参与产流的净雨。
+2. **蓄满产流（`runoff.py`）**：新安江模型的核心直觉是“土里装满了水才往外流”。先算流域张力水容量上限 `WM = WUM + WLM + WDM`，再根据蓄水容量曲线指数 `B` 算这一时段产生了多少径流；不透水面积（例如硬化路面）上的净雨直接变成地表径流，不占土壤蓄水名额。
+3. **三水源划分（`split_sources.py`）**：产生的径流不会同时冲到河口，而是分三条路走：流得最快的地表径流（形成洪峰尖尖）、速度居中的壤中流（决定退水腰部）、最慢的地下径流（保证雨停很久后河里仍有水）。这一步用自由水蓄水库（容量 `SM`）做分配，并单独检查不越界。
+4. **线性水库汇流 + 马斯京根河道演算（`route.py`）**：数据包 v2 版把地表汇流从单位线改成了线性水库，因此三水源统一用消退系数 `CS / CI / CG` 演算；换算系数 `U_CONV = 2000 / (3.6 × 6) = 92.592592` 直接由流域面积和时段长推导，而不是抄文档里的四舍五入值 `92.6`。三股水汇总后再用马斯京根法（`KE, X`）模拟洪水在河道里向下游传播时“变矮、变慢”的槽蓄作用，系数必须满足 `C0 + C1 + C2 = 1`。
 
-**三水源划分**：自由水蓄水库容量 SM，指数 EX；`RB` 为总出流，`RI = KI·S·FR`、`RG = KG·S·FR`，`RS = RB − RI − RG`；若 RI + RG 超过 RB 则等比缩减。自由水更新采用守恒形式 `S_raw = S + R_perm − (RS + RI + RG)`，超过 SM 的溢出补回 RS，低于 0 的下界截断单独告警。
+### 为什么单写“逐时段水量平衡”还不够？
 
-**线性水库 + 马斯京根**：地表、壤中、地下分别用消退系数 CS、CI、CG 的线性水库汇流（v2 地表由单位线改为线性水库），换算系数 `U_CONV = F/(3.6·Δt) = 92.592592`（数据包中的 92.6 是显示取整，不可用于计算）。三水源出流相加得 Q_in，再经马斯京根 (KE, X) 演算至青河水文站；系数满足 `C0 + C1 + C2 = 1`，否则抛 ValueError。
+最开始每个时段都做了一次水量守恒检查，四场共 160 个时段最大误差只有 `1.4e-14`（纯浮点舍入）。但 QA 复核时发现一个隐蔽问题：**逐时段检查式和状态更新式用的是同一套算式，相当于“自己证明自己对了”**——如果后面水源划分漏水，或者自由水状态根本没传到下一时段，逐时段断言抓不到。
 
-**整场闭合校验**：逐时段式与状态更新式同源（残差恒为 0，实测四场共 160 个时段最大 1.4e-14，全是浮点舍入），只能发现算式漂移。因此在 `simulate()` 收尾处再汇总一次整场账目：`Σ(P−E) − Σ(RS+RI+RG) − ΔW − ΔS + IM·ΣPE⁺ − Σ截断 = 0`，用三水源实际出流对账，把"土壤库 → 自由水库 → 三水源"整条链串起来。四场实测残差为 1e-13 量级；单测对"三水源出流整体乘 0.99"和"自由水蓄量不跨时段更新"两种注入缺陷都能触发断言（后者必须用 ΔS≠0 的初始参数集才可见——率定参数下 S 首末都等于 SM，ΔS=0 会让这类错误隐形）。
+因此代码在整场模拟结束时补了一道**整场闭合对账**（`water_balance.py:check_event_closure`）：直接用输入净雨总量减去三水源实际出流总量、两端蓄水变化和截断量（并加回不参与张力水平衡的不透水面积产流项 `IM·ΣPE⁺`），看账目能否闭合到 0。实测用“三水源出流乘以 0.99”和“自由水不跨时段传递”两种人为错误去捅它，断言都能立刻报错拦下。
 
-**水量平衡断言设计**：逐时段检查两条恒等式——土壤库 `|(P−E−R_perm−W_over) − (W1−W0) − trunc_W| < 1e-6·max(P, 1.0)`，自由水 `|R_perm − (RS+RI+RG) − (S1−S0) − trunc_S| < 1e-6·max(R_perm, 1.0)`。截断是合法行为，必须先从残差扣除再按相对容差判定，并用 `WaterBalanceWarning` 单独记账；这样既能抓住真实的质量守恒错误，又不会把正常截断误报为失败。
+---
 
-## 2. 率定与检验结果
+## 2. 参数率定、检验盲评与误差分析
 
-率定用 `scripts/calibrate.py`：scipy `differential_evolution`（strategy=best1bin、popsize=15、maxiter=80、seed=42 与 2024）+ 局部精化（L-BFGS-B / Nelder-Mead），目标函数 `1 − mean(DC1..3) + 0.01·max(0, −min(DC))`，边界取 `params/qinghe/initial.yaml` 的参考范围。只用 event1～3 入目标函数；event4 由 `python -m src.cli.evaluate --event event4` 一次性盲评，不回调参数。最终参数写入 `params/qinghe/calib-v1.yaml`，sha256 `23a2b1741985e0d6c8626b80ec839b2add0594eb31ea723c8d43797d23d97249`。
+参数率定只使用 `event1 ~ event3` 三场洪水（`configs/basin.yaml` 白名单写死，并由 `scripts/check_event4_isolation.py` 静态扫描源码保证核心与率定脚本里连 `event4` 字样都禁止出现）。算法采用差分进化（`seed=42` 与 `seed=2024` 双种子）加局部精化，最终主参数写入 `params/qinghe/calib-v1.yaml`（SHA-256：`23a2b1741985e0d6c8626b80ec839b2add0594eb31ea723c8d43797d23d97249`）。`event4` 只通过 `src/cli/evaluate.py` 做了一次盲评，没有根据盲评结果回调任何参数。
 
-| 场次 | 用途 | 基线 DC | 率定后 DC | 率定后 RMSE (m³/s) | 峰值误差 | 峰现时差 |
+| 场次 | 用途 | 初始基线 DC | 率定后 DC | 率定后 RMSE (m³/s) | 峰值误差 | 峰现时差（时段） |
 |---|---|---|---|---|---|---|
 | event1 | 率定 | 0.818689 | **0.999738** | 1.215545 | −1.402251% | 0 |
 | event2 | 率定 | 0.749507 | **0.998388** | 9.158683 | +1.912929% | 0 |
 | event3 | 率定 | 0.736270 | **0.999730** | 3.012485 | +0.543354% | 0 |
 | event4 | 检验（盲评一次） | 0.809770 | **0.999053** | 3.502482 | +1.640094% | +1 |
 
-注：基线一栏只保留了四项 DC（来自初始参数实验输出）；对应场次的基线 RMSE 与峰值误差未随实验留存，表中不虚构数值。率定后逐场指标见 `figures/metrics_table.csv` 与 `figures/metrics.json`；过程线见 `figures/hydrographs.png` 和 `figures/hydrographs.svg`。
+*数据来源：`figures/metrics.json`、`figures/metrics_table.csv` 与初始基线实验。*
 
-**event4 误差分析**：event4 是完全未参与率定的检验场次，DC = 0.999053，RMSE = 3.502482 m³/s，峰值偏高 1.640094%，峰现时间晚 1 个时段（6 h）。峰值偏差在可接受范围内，RMSE 相对洪峰值量级较小；峰现时差 +1 说明马斯京根演算在洪峰附近略有滞后，但没有改变过程线整体形态。按课程判据 **DC ≥ 0.85 硬门禁 PASS**，同时满足数据包中甲级 DC ≥ 0.90 的参考等级。检验脚本 `src/cli/evaluate.py` 对 `data_source.validation` 中的场次直接判定，低于 0.85 以退出码 1 结束。
+![四场洪水实测与模拟过程线](../figures/hydrographs.png)
 
-## 3. 参数敏感性图表分析
+### 一页误差分析（`event4` 盲评）
 
-敏感性实验以率定后的主参数集为基点，对 event1～3 的每个参数施加 ±10% 扰动，统计 DC 与洪峰均值变化，产物为 `figures/sensitivity.csv` 和 `figures/sensitivity.png`。
+- **总体精度**：`event4` 在完全未参与率定的情况下拿到 **DC = 0.999053**，远高于课程硬门槛 `0.85`，也达到《水文情报预报规范》思路里的甲级标准（`≥ 0.90`）。
+- **RMSE 与洪峰误差**：`RMSE = 3.502482 m³/s`，峰值略偏高 `1.640094%`，整体量级非常小，过程线涨退节奏和实测几乎贴合。
+- **峰现时差（+1 个时段 = 6 小时）**：模拟洪峰比实测晚到 1 步。原因在于马斯京根河道演算参数 `KE, X` 是在前 3 场洪水上拟合的，而 `event4` 自身的洪峰传播速度略快一点。在 6 小时数据步长下，峰现差 1 步属于离散步长与河道演算综合导致的正常微小滞后，不影响洪水等级判断。
+- **结论边界**：这组高精度是针对同一套教学数据生成机制取得的；真实流域受空间雨型不均、水库人工调控和观测误差影响，DC 不会这么高，不能把教学数据的拟合分数直接套用到真实防汛工程。
 
-- **DC 最敏感**：CG（+10% → −0.002256）、WUM（−10% → −0.002128）、K（+10% → −0.000962）。三者都是控制水量消退与土壤蓄水容量的核心参数。
-- **洪峰最敏感**：WUM（−10% → 洪峰 +23.26 m³/s）；CG 上下扰动约 ±16 m³/s；K 约 +11.10 / −15.28 m³/s。
-- **影响较小**：KI、SM 引起的洪峰变化均小于 6 m³/s，CI、KG 居中。
+---
 
-关键观察：所有 DC 变化量都小于 0.003，即使洪峰变化可达二十余 m³/s，DC 仍几乎不变。这说明目标函数在率定解附近是**平坦最优**——DC 对参数不敏感，靠单一 DC 指标无法唯一确定参数，也为下一节的异参同效提供了直接证据。因此率定结论应表述为“达到精度要求的等价参数组”，而不是“恢复了真值”。
+## 3. 参数敏感性与“异参同效”讨论
 
-## 4. 异参同效讨论
+### 3.1 参数敏感性（±10% 扰动）
 
-两次不同种子的差分进化各得到一组参数，样本内 DC 相差仅 0.000009，但物理含义明显不同（`figures/equifinality.csv`、`figures/equifinality.png`）：
+以主参数集为基准，对前 3 场洪水中 7 个代表性参数逐一上下波动 10%，观察 DC 与模拟洪峰变化（产物见 `figures/sensitivity.csv`）：
 
-| 参数 | 主参数集 calib-v1 | 备选集 calib-v1-alt |
-|---|---|---|
-| K | 0.755035 | 0.922（seed 2024 结果，见说明） |
-| WUM | 24.56117 | 12.93 |
-| IM | 0.001122 | 0.0216 |
-| EX | 1.915296 | 0.517 |
-| KI / KG | 0.172276 / 0.162773 | 0.162112 / 0.182032 |
-| CS / CI / CG | 0.624642 / 0.554818 / 0.951989 | 0.627841 / 0.529250 / 0.956473 |
-| 样本内 DC 均值 | 0.999285 | 0.999276 |
+- **对 DC 影响最大**：地下退水系数 `CG`（+10% 使 DC 降 0.002256）、上层土蓄容量 `WUM`（−10% 降 0.002128）、蒸散发折算系数 `K`（+10% 降 0.000962）。这三个参数分别控制退水尾巴、初期吸水和总水量扣除。
+- **对洪峰影响最大**：`WUM`（−10% 时平均洪峰抬高 23.26 m³/s），其次是 `CG`（波动约 ±16 m³/s）和 `K`（约 +11.10 / −15.28 m³/s）。
+- **关键发现**：即便洪峰已经变了 20 多 m³/s，DC 的变动幅度却都不到 `0.003`。这说明**只看 DC 这一个指标，最优解附近其实是一块“很平的高原”**，单靠拟合分数无法唯一锁定真实物理参数。
 
-> 说明：K、WUM、IM、EX 的差异按率定实验两组解的对照值四舍五入列示；KI/KG/CS/CI/CG 六位小数取自 `figures/equifinality.csv`，与参数文件一致。
+![参数敏感性对比](../figures/sensitivity.png)
 
-盲评 event4 的对比：
+### 3.2 异参同效
 
-| 参数集 | 盲评 DC | RMSE (m³/s) | 峰值误差 | 峰现时差 |
-|---|---|---|---|---|
-| calib-v1 | 0.999053 | 3.502482 | +1.640094% | +1 |
-| calib-v1-alt | 0.998770 | 3.992195 | +2.891266% | +1 |
+用两个不同随机种子跑差分进化，得到了两套数值差异明显、但拟合效果几乎一模一样的参数（`figures/equifinality.csv`）：
 
-两组参数在完全未参与率定的场次上都远高于 0.85 门槛，主参数集略优但差距很小。结论：在平坦最优区域，多组物理上不同的参数可以产生几乎相同的水文响应；率定结果只保证预报精度，不保证参数可识别性。因此系统把参数版本、配置 SHA256 与快照签名一起固化，方案切换后仍按快照登记重放，避免“看似等价、实际不可复现”的风险。
+| 参数集 | 样本内平均 DC | `event4` 盲评 DC | 盲评 RMSE (m³/s) | 盲评峰值误差 | KI / KG / CS / CI / CG |
+|---|---|---|---|---|---|
+| `calib-v1`（主参数） | 0.999285 | **0.999053** | 3.502482 | +1.640094% | 0.172276 / 0.162773 / 0.624642 / 0.554818 / 0.951989 |
+| `calib-v1-alt`（备选） | 0.999276 | **0.998770** | 3.992195 | +2.891266% | 0.162112 / 0.182032 / 0.627841 / 0.529250 / 0.956473 |
 
-## 5. 二期系统架构设计
+两套参数样本内 DC 只差 `0.000009`，盲评都远超 `0.85`。这正好印证了水文学里著名的“异参同效”：**预报准不等于找回了真实参数**。在工程上，这意味着系统绝不能只存一堆浮点数，而必须把“哪份参数文件 + 哪份配置 + SHA-256 指纹 + 快照签名”捆绑固化，确保以后换了方案，过去的预报依然能原样重算出来。
 
-二期在一期纯函数引擎之上补齐服务化闭环，五层结构如下。
+![异参同效对比](../figures/equifinality.png)
+
+---
+
+## 4. 二期系统架构：务实选型与必做项 M1~M5
+
+系统采用清晰的五层单向依赖结构：
 
 ```mermaid
 flowchart LR
-    L1[L1 接入与质控] --> L2[L2 仓储 SQLite]
-    L2 --> L3[L3 模型服务与快照]
-    L3 --> L4[L4 应用编排]
-    L4 --> L5[L5 FastAPI 与导出]
-    L5 -->|签发 重放 审计| L4
+    L1[L1 接入与质控] --> L2[L2 SQLite 仓储]
+    L2 --> L3[L3 模型与扩展服务]
+    L3 --> L4[L4 应用编排与快照]
+    L4 --> L5[L5 FastAPI 与 Web 工作台]
 ```
 
-**模块实现小结（M1～M5）**：
+### 为什么选 SQLite + 单容器 FastAPI，而不上微服务？
 
-- **M1 数据接入与仓储**：`src/ingestion/{reader,qc,thiessen}.py` 解析 `utf-8-sig` CSV、执行六类质控；`src/repository/{db,repo,schema.sql}` 建 7 张表（raw_events、events、schemes、forecasts、snapshots、audit_log、alerts），raw_events 与 audit_log 有 append-only 触发器。严格模式默认开启：除短时缺测插补外任何问题都拒绝入表（HTTP 400，原始报文仍先留档并回传 `raw_id`）；同一场次重复摄取整体替换 `events` 行，不会把 40 行写成 80 行。
-- **M1→M2 输入装配**：`src/service/pipeline.py:load_event_frame()` 是质控与预报之间唯一入口——优先消费 `events` 表，库中无该场次才回退原始 CSV 并当场严格质控，两条路径都复核 6 h 等间隔与非空值；来源写进快照 `manifest.json` 的 `input_source`，签发时能看出这次预报用的是哪一份数据。
-- **M2 模型服务与快照**：`src/service/{forecast,snapshot,replay_core}.py` 调用核心 simulate，落盘五件套 `input.csv`、`initial_state.json`、`manifest.json`、`result.json`、`signature.txt`，并用 HMAC-SHA256 签名。
-- **M3 API 与导出**：`src/api/{app,deps,schemas}.py` 暴露 14 个操作，`GET /health`、`POST /api/v1/ingest`、`POST /api/v1/forecasts`、`GET /api/v1/forecasts/{forecast_id}`、`GET /api/v1/forecasts`、`GET /api/v1/forecasts/{forecast_id}/hydrograph.png`、`GET /api/v1/forecasts/{forecast_id}/hydrograph.svg`、`GET /api/v1/forecasts/{forecast_id}/result.json`，契约冻结在 `docs/openapi.yaml`。
-- **M4 签发、重放与审计**：`src/service/issuer.py` 实施 validator/admin 角色校验（否则 403）、签发与重放；实测 replay `identical=True`、`max_abs_diff=0.0`；审计条目通过 `GET /api/v1/forecasts/{forecast_id}/audit` 读取。越限判定由 `src/service/alerts.py` 按 `configs/basin.yaml` 的 500/900 m³/s 阈值给出 P1/P0 级别，写 `alerts` 表并并入 `warnings`。
-- **M5 方案管理与运行支撑**：`src/service/{scheme,scheduler}.py` 支持方案热切换（无需重启）与 APScheduler 每 300 秒巡检 queued 预报；`configs/`、`params/` 外置全部阈值与参数；Dockerfile、compose.yaml、CI 工作流完成交付。
+真实业务规模是 **6 个雨量站、1 个水文站、4 场洪水 × 40 行数据**。在这个体量下瞎上 PostgreSQL 集群、消息队列和微服务，只会把开发和排查难度翻倍，没有任何实际收益。因此工程上做了非常务实的取舍：
 
-**快照/重放/审计机制**：快照的 manifest 记录参数与配置 SHA256、操作人、UTC+8 时间、Python 版本与依赖指纹；signature.txt 保存 HMAC-SHA256 签名。重放按快照登记重新读取输入与参数，要求结果与 `result.json` 逐值一致（实测最大绝对差 0.0）。签发与重放都向 append-only 的 audit_log 追加记录，形成“谁在何时用什么参数发布了什么结果”的可追溯链。
+- 用 **SQLite 单文件库**（9 张表）承担存储，但把数据库操作全部收口在 `Repository` 接口里，未来真要换库不用改业务代码；
+- 用 **FastAPI + Uvicorn 单进程**提供 18 个路径、21 个操作（契约冻结在 `docs/openapi.yaml`），后台调度用 APScheduler 每 300 秒巡检排队任务；
+- 所有阈值（500 / 900 m³/s）、流域参数、时段长 `dt_h`、换算系数 `u_conv`、实时校正增益和通知通道全部外置到 `configs/basin.yaml` 与 `configs/mechanics.yaml`，核心代码零硬编码。
 
-## 6. 测试覆盖率与 CI 门禁
+### 五个必做功能（M1~M5）如何打通
 
-`python -m pytest tests -q` 实测 **72 passed**。构成：49 个单元测试（纯函数、逐时段与整场水量平衡、指标、配置、质控、汇流守恒、输入装配、调度巡检复用编号、越限分级、`dt_h` 注入）、11 个契约/端到端测试，其余 12 项为黄金回归与检验场次隔离守卫相关测试。黄金回归 `python tests/regression.py` 对四场洪水重考，DC 相对黄金基线偏差均为 **0.000000**，参数指纹一致。隔离守卫 `python scripts/check_event4_isolation.py` 检查率定白名单仅 event1～3，且率定/核心/服务源码未出现检验场次字面量。
+- **M1 数据入库与质控**：`POST /api/v1/ingest` 同时支持服务器文件路径（`csv_path`）和在线 CSV 文本（`csv_content`）。校验覆盖 6 类问题：缺测（空值或 `-999`）、负值、时间乱序、非 6 h 间隔、泰森权重重算偏差 > 0.2 mm、重复行。默认严格模式（`strict=true`）：有问题直接返回 HTTP 400 拒绝写入 `events` 表，但**原始报文依然先写进只增不改的 `raw_events` 表留档并返回 `raw_id`**；同一场次重复导入会在事务内先删后插，保证永远是 40 行，不会叠成 80 行。
+- **M2 预报流水线**：预报不再偷偷直读数据包 CSV，而是统一走 `src/service/pipeline.py:load_event_frame()`——优先读取已过质控的 `events` 表，库里还没有时才回退 CSV 并现场执行严格质控，且把数据来源写进快照清单。支持同步（201）和后台异步（202）两种模式；定时巡检重跑时复用原有 `forecast_id`，不会反复新建垃圾任务。
+- **M3 结果管理与对比导出**：提供分页列表 `GET /api/v1/forecasts`、详情查询、快照 `result.json` 直出，以及可叠加面雨量柱的 `hydrograph.png` / `hydrograph.svg` 渲染接口。容器镜像（`python:3.12-slim`）没有中文字体时会自动切换为清晰的英文标注，杜绝方框乱码。
+- **M4 方案管理**：`GET / POST /api/v1/schemes` 管理“模型版本 + 参数文件 + 流域配置”三元组；`POST /api/v1/schemes/{id}/activate` 在一个事务内热切换激活方案，无需重启服务。
+- **M5 留痕、签发与重放**：每次成功预报都在 `data/snapshots/<forecast_id>/` 生成五件套（输入 CSV、初始状态、清单、结果、HMAC-SHA256 签名）。`POST /issue` 只放行 `validator` / `admin`（其余角色 403），`POST /replay` 重新读取快照和原参数文件复算，实测 `identical=true` 且 `max_abs_diff=0.0`。`raw_events` 与 `audit_log` 均由 SQLite 触发器禁止 `UPDATE` / `DELETE`。
 
-静态检查：`python -m ruff check .` → All checks passed；`python -m flake8 src tests --max-line-length=100` → clean。契约对齐：`python scripts/check_openapi.py` 通过（12 paths / 14 operations）。新增文档守门：`scripts/check_mermaid.py` 与 `scripts/check_docs.py` 均以退出码 0 通过。
+*(安全边界说明：本课程演示版没有接登录鉴权系统，`role` 由请求体自声明，仅用于展示权限拦截逻辑；如果部署到真实生产环境，必须在反向代理或网关层补齐身份认证。)*
 
-CI 位于 `.github/workflows/ci.yml`，在 push 与 pull_request 上触发，顺序执行：安装依赖 → ruff → 单元测试 → 黄金回归 → 契约与 e2e → event4 隔离守卫 → harness 工作台守门；环境固定 `PYTHONUTF8=1`、`PYTHONIOENCODING=utf-8`，Python 3.12。
+---
 
-证据占位（提交前替换为真实截图）：
+## 5. 四个选做项（O1~O4）全部完整交付
 
-- `[此处粘贴 CI Actions 通过截图]`
-- `[此处粘贴 ruff 与 pytest 72 passed 截图]`
-- `[此处粘贴黄金回归与隔离守卫通过截图]`
+按照课程“**半成品加分项不如不做**”的原则，本项目把 4 个选做项全部做成了有核心算法/服务、有持久化、有 API、有自动化测试、有界面和图表证据的完整闭环：
 
-## 7. Docker 验证状态
+### 5.1 O1 实时校正（`src/core/correction.py` + `correction_service.py`）
 
-**已验证**：`docker compose config` 解析通过，compose.yaml 中服务、端口、命名卷与 healthcheck 配置合法。
+- **做法**：用严格因果的状态反馈校正——在时段 `t` **尚未看到当期实测流量之前**先做预报，算出误差后再按增益系数 `gain` 回调三水源线性水库出流（`QS/QI/QG`）和少量自由水蓄量（`S`）。单元测试专门验证了“把 `t ≥ 20` 的未来实测流量篡改 +500 m³/s，前 21 步预报值纹丝不动”，确保零未来信息泄露。
+- **实测效果（`event2`，`gain=0.35`）**：
 
-**未执行**：当前开发环境 Docker daemon 不可用，因此 `docker compose up -d --build` 的实际镜像构建与容器健康检查**没有运行**，不宣称镜像已通过运行时验证。复核者可在 daemon 可用时执行：
+| 实验场景 | 开环 DC | 校正后 DC | 开环 RMSE (m³/s) | 校正后 RMSE (m³/s) | RMSE 下降幅度 |
+|---|---|---|---|---|---|
+| 未率定初始参数（`initial_params`） | 0.749507 | **0.858416** | 114.160876 | **85.827649** | **24.82%** |
+| 率定参数但初始蓄水偏干一半（`calib_dry_bias_0.5x`） | 0.809251 | **0.949787** | 99.620830 | **51.112660** | **48.69%** |
 
-```bash
-docker compose up -d --build
-docker compose ps
-docker compose exec api python -c "import urllib.request;print(urllib.request.urlopen('http://localhost:8000/health',timeout=3).read().decode())"
-```
+*数据来源：`figures/realtime_correction.csv`。*
 
-期望 `/health` 返回 `status=ok`、`db=ok`。已知限制：slim 镜像未安装中文字体，matplotlib 回退 DejaVu Sans，PNG/SVG 可生成但中文标注可能显示方框；镜像内不烘入宿主数据库与快照，首次启动由 `open_repository()` 自动建库。容器以非 root（uid 10001）运行，若沿用旧版本 root 创建的命名卷需先修正属主，否则 `/health` 会报 `db=error`（步骤见运维手册 1.5）。
+![O1 实时滚动校正效果对比](../figures/realtime_correction.png)
 
-## 8. 个人分工（示例角色，提交前替换）
+### 5.2 O2 预警推送与通知回执（`src/service/alerts.py`）
 
-- **模型与算法**：实现 `src/core/{evapotranspire,runoff,split_sources,route,simulate,water_balance,metrics,types,config}.py`；完成 `scripts/{calibrate,baseline,experiments}.py` 与 `src/cli/evaluate.py`；产出 `figures/` 全部图表与 `params/qinghe/calib-v1.yaml`。
-- **数据与后端**：实现 `src/ingestion/*`、`src/repository/{db,repo,schema.sql}`、`src/service/{forecast,scheme,ingest_service,snapshot,replay_core,issuer,scheduler}.py`、`src/api/*`；维护 `configs/*` 与 `docs/openapi.yaml` 对齐。
-- **测试与质量**：编写 `tests/unit/*`、`tests/contract/*`、`tests/e2e/*`、`tests/regression/*`、`tests/test_event4_isolation.py`；维护 `.github/workflows/ci.yml` 与 `scripts/check_event4_isolation.py`，执行 72 项测试与静态检查。
-- **文档与部署**：编写 `README.md`、`docs/SRS.md`、`docs/REPORT.md`、`docs/OPS_MANUAL.md`；维护 `scripts/{check_openapi,check_mermaid,check_docs}.py`、`Dockerfile`、`compose.yaml` 与截图证据。
+- **做法**：阈值全部从配置读取（警戒 500 m³/s / 28.0 m，保证 900 m³/s / 29.5 m），按“就高不就低”分级：达保证流量记 `P0`，仅达警戒流量记 `P1`。
+- **可靠性设计（先落库、再外发）**：预报完成后先写 `alerts` 表拿到 `alert_id`，再向两个通道投递并把每条回执记入 `alert_notifications` 表：① `inbox_log`（站内日志通道，始终留痕，保证离线值班台看得到）；② `webhook`（读取环境变量 `QINGHE_ALERT_WEBHOOK` 或手动补发参数，真发 HTTP POST，没配地址记 `skipped`，对方超时或报 5xx 记 `failed` 并记录错误原因，**绝不拖垮主预报接口**）。配套 `GET /api/v1/alerts` 查询与 `POST /api/v1/alerts/{forecast_id}/notify` 手动补发测试接口。
 
-## 9. 工程复盘
+### 5.3 O3 集合预报（`src/core/ensemble.py` + `ensemble_service.py`）
 
-**做得好的地方**
+- **做法**：直接读取数据包 `集合预报情景.csv`（基于 `event2`，5 档雨量缩放 0.8~1.2 × 3 档雨型时移 −2 / 0 / +2，共 15 个情景），使用 `ThreadPoolExecutor` **多线程并行**跑 15 次新安江模型，结果持久化到 `ensembles` 表与快照目录，并提供 `GET /api/v1/ensembles/{id}/fan.png` 绘制 50%/90% 置信区间扇形图。
+- **实测结果（`figures/ensemble_summary.csv`）**：
+  - 15 个情景洪峰范围：**452.01 ~ 1258.32 m³/s**；
+  - 超警戒流量（500 m³/s）概率：**86.7%**（13 / 15）；
+  - 超保证流量（900 m³/s）概率：**40.0%**（6 / 15）；
+  - 基准实测流量落在 90% 置信区间（P5~P95）的覆盖率：**90.0%**；
+  - 容器内并行运行 15 个成员端到端耗时约 **37~56 ms**，全部 15 个成员整场水量闭合残差均 `< 1e-4`。
 
-- 纯函数核心 + 显式状态使重构可做到 bit-exact：黄金回归四场 DC 偏差均为 0.000000，证明改写没有改变数值语义。
-- 把 event4 的隔离做成机制而非约定：`configs/basin.yaml` 白名单 + `check_event4_isolation.py` 守门，盲评只运行一次且硬门禁 DC ≥ 0.85 实测通过。
-- 水量平衡断言把“截断”与“守恒破坏”分开记账，单测能直接定位到具体时段与变量，调试成本显著下降。
+![O3 集合预报置信区间扇形图](../figures/ensemble_fan.png)
 
-**困难与处置**
+### 5.4 O4 Web 值班工作台（`src/web/`）
 
-- 16 维率定：差分进化配合局部精化、两组种子对照、样本内 DC 差 0.000009 的异参同效现象，提醒我们不能把参数当真值；最终用快照固化参数指纹来消解复现风险。
-- 异步模式的线程安全：后台任务与 300 秒巡检共享数据库与仓储连接，需要统一通过仓储接口访问并预置 `forecast_id`，避免任务令牌与结果编号不一致。
-- 质控与预报曾各自为政：预报直接读数据包 CSV，`events` 表只有写入方没有读取方，质控对真实预报链路形同虚设。改为经 `load_event_frame()` 收口、并把输入来源写进快照后，两条路径（入库 / 回退 CSV）在同场次上的 DC 完全一致，回归基线未受影响。
-- Docker 环境限制：daemon 不可用导致只能验证 `docker compose config`，报告中明确标注未执行项与复核命令，不把静态校验冒充实机验证。
+- 挂载在 `GET /`，纯原生 HTML + CSS + JS，**零外部 CDN 依赖**，断网环境下也能完整打开。
+- 5 个标签页全部直连后端真实 API（无假数据）：① 预报与签发（含过程线、403/200 签发演示、重放校验、审计日志）；② 数据入库质控（快捷填入正常场次 + 一键填入负雨量演示严格拦截）；③ 方案管理与热切换；④ O1 实时校正（含原生 SVG 三线对比图）与 O2 预警中心（超警记录 + 推送回执 + Webhook 补发）；⑤ O3 集合预报（扇形图 + 15 成员明细）。
 
-**经验教训**
+![O4 Web 工作台浏览器实机验收截图](../figures/web_workbench.png)
 
-- 精度达标不等于模型可识别：平坦最优下必须同时报告参数指纹、盲评结果与异参同效对照。
-- 需求中的硬门禁要落到脚本（退出码）与 CI，而不是写在文档里靠人工记忆。
-- 文档中的数字必须与配置、指标文件、API 契约交叉校验；本次新增 `check_docs.py` 与 `check_mermaid.py` 就是为了把“文档漂移”也纳入可自动检查的范围。
+---
+
+## 6. 单人 + AI Agent 端到端开发：真实分工与取舍
+
+本项目没有拼凑虚假的 3~4 人分工表，而是按实际情况如实记录：**单人主导 + AI Agent 端到端执行**。
+
+| 角色 | 实际承担的事情 |
+|---|---|
+| 本人（架构与验收责任人） | 确定项目边界与不做微服务的务实取舍；对照课程录课与 PPT 要求明确“必做全扎稳、选做要做全不要半成品”的目标；拍板数据隔离、单人开发模式、文档说人话标准；核验最终产出与浏览器实机效果。 |
+| AI Agent（施工与门禁执行） | 在冻结契约下完成核心模型拆分、率定实验、O1~O4 扩展、API/Web 实现、自动化测试、Docker 构建与文档同步，并持续按测试与校验脚本暴露的问题返修。 |
+
+### 为什么要这么干？—— 取舍账本
+
+结合我自己在大三课程协作实践里总结的经验：当项目规模可控、且强 Agent 已经能端到端推进工程时，强行把代码拆给几个人各写一块，反而容易变成“A 等 B 接口、C 测旧版本、最后联调熬通宵”。
+
+- **得到的收益（没有组内摩擦）**：始终只有**一条干净的实现主线**。省下了反复对齐接口文档、开会拉齐进度、解决 Git 冲突和拼装多套半成品的大量内耗时间，得以把精力集中在真正影响工程质量的地方——把水量平衡、数据隔离、契约对齐做成自动化门禁，并把 O1~O4 四个选做项一口气全部闭环。
+- **付出的代价与踩过的坑**：单人 + Agent 开发最大的风险不是写得慢，而是**没人挑刺，容易“自己觉得对了就一路跑偏”**，以及 AI 特别容易写出“单测全绿、但真实链路没接上”的假闭环。本次项目里真真实实踩出并修掉了 3 个这类大坑：
+  1. **M1 与 M2 曾经各干各的**：质控入库确实写了 `events` 表，但预报服务偷偷直接读数据包 CSV，单测各自都绿，连起来却形同虚设。后来收口成唯一入口 `load_event_frame()` 并把来源写进快照清单才彻底堵上。
+  2. **逐时段水量平衡“自己证自己”**：前文提到的同源断言缺陷，也是独立 QA 复核时才揪出来并补了整场闭合对账。
+  3. **守门脚本替错代码背书**：文档最初用了 Mermaid 根本不支持的 `usecaseDiagram` 语法，结果 `check_mermaid.py` 的白名单里自己也把它放进去了；早期 `check_openapi.py` 也只比路径不比请求体字段。后来用“故意造错看它能不能报错”的反例自证方式把守门脚本也修好了。
+- **对冲机制**：把“靠人盯”改成“靠机器卡死”。项目引入了 **Project Harness**（用 `P` 管长期问题域，用 `工作台.md` 做只读派生状态视图，用 `check_workbench.py` 守门），同时对所有副作用流程贯彻“**先落持久状态，再发外部通知**”与“**幂等替写**”的可靠性原则。
+
+---
+
+## 7. 全链路实测验证汇总（Docker + 浏览器 + 门禁）
+
+所有以下结果均为 **2026-12-30** 本机真实执行输出，无任何截图占位符：
+
+| 验证项 | 执行命令 / 入口 | 实测结果 |
+|---|---|---|
+| 自动化测试套件 | `python -m pytest tests -q` | **86 passed**（升级 FastAPI `lifespan` 后 **0 warning**） |
+| 静态代码规范 | `python -m ruff check .` | **All checks passed!** |
+| 黄金回归校验 | `python tests/regression.py` | 4 场洪水 DC 相对基线偏差均为 **`+0.000000`** |
+| 检验场次隔离 | `python scripts/check_event4_isolation.py` | **PASS**（率定/核心/服务源码零检验场次字面量） |
+| 接口契约对齐 | `python scripts/check_openapi.py` | **PASS**（18 个路径，21 个操作，请求体字段与 `$ref` 全对齐） |
+| 图表与文档校验 | `check_mermaid.py` / `check_docs.py` | **PASS**（0 处结构错误，0 处数据不一致） |
+| 工作台守门 | `python harness/check_workbench.py` | **SUCCESS** |
+| Docker 真机构建 | `docker compose up -d --build`（Docker 29.4.2） | 镜像构建成功，非 root（uid 10001）正常建库，`/health` 返回 `{"status":"ok","version":"1.0.0","db":"ok"}` |
+| 容器内 10 项全链路 E2E | `http://localhost:8000` 实机 HTTP 调用 | **ALL_DOCKER_E2E_PASSED**（含脏数据 400、正常入库 40 行、同步/异步预报、PNG/SVG、方案热切换、签发 403/200、重放 `identical=True/diff=0.0`、O1 RMSE −48.69%、O2 推送回执、O3 15 情景并行 37.2 ms + `fan.png`） |
+| O4 浏览器交互验收 | `http://localhost:8000/`（真实点击 5 个标签页） | **全部通过**：共 20 条请求，**0 个 JS 控制台错误**，**0 个 5xx 错误**（唯一 4xx 为演示质控拦截预期内的 400） |
+
+---
+
+## 8. 复盘与后续改进方向
+
+如果还要把这套系统往前推一步，最值得优先补的三件事很明确：
+
+1. **补上真正的身份认证与授权**：目前 `role` 靠请求体自声明，下一步应在网关或 FastAPI 依赖层接 JWT/Session，并把密钥强制从环境变量读取。
+2. **给集合预报加上多参数成员**：目前 O3 是同一套参数跑 15 种降雨情景（刻画气象输入不确定性）；结合第 3 节的异参同效发现，把 `calib-v1` 和 `calib-v1-alt` 也放进集合成员里，就能同时刻画“雨报不准 + 参数不唯一”两类不确定性。
+3. **补充实时校正的观测噪声滤波**：当前 O1 用的是固定增益状态反馈，适合快速工程落地；后续可以把卡尔曼滤波作为可替换策略接进来，和固定增益做消融对比。

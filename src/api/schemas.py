@@ -8,18 +8,21 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class IngestRequest(BaseModel):
-    """事件数据摄取请求。"""
+    """事件数据摄取请求；支持 csv_path 或 inline csv_content 二选一。"""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     event_id: str = Field(
         ..., min_length=1, description="场次编号", examples=["event1"]
     )
-    csv_path: str = Field(
-        ...,
-        min_length=1,
+    csv_path: str | None = Field(
+        default=None,
         description="CSV 文件路径（绝对路径或相对项目根目录）",
         examples=["tests/data/event1_正常.csv"],
+    )
+    csv_content: str | None = Field(
+        default=None,
+        description="可选：直接上传的 CSV 文本（便于 Web 工作台演示质控拦截）",
     )
     strict: bool = Field(
         default=True,
@@ -97,3 +100,48 @@ class HydrographPoint(BaseModel):
     q_obs: float | None = Field(default=None, description="实测流量 m³/s")
     q_sim: float | None = Field(default=None, description="预报流量 m³/s")
     areal_p: float | None = Field(default=None, description="面雨量 mm")
+
+
+class CorrectionRequest(BaseModel):
+    """实时滚动校正请求（O1）。"""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    event_id: str = Field(..., min_length=1, description="场次编号", examples=["event2"])
+    scheme_id: str | None = Field(
+        default=None, description="方案编号；为空时使用当前激活方案"
+    )
+    gain: float | None = Field(
+        default=None, ge=0.0, le=1.0, description="状态反馈增益（0~1）"
+    )
+    lead_steps: int = Field(
+        default=1, ge=1, le=8, description="预见步数（每步 6 小时）"
+    )
+    state_bias_scale: float = Field(
+        default=1.0, gt=0.0, le=2.0, description="初始蓄水状态偏差系数（演示干湿偏差）"
+    )
+    operator: str = Field(default="system", min_length=1, description="操作人")
+
+
+class AlertNotifyRequest(BaseModel):
+    """预警通知手动推送/测试请求（O2）。"""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    webhook_url: str | None = Field(
+        default=None, description="可选：临时指定 Webhook 地址覆盖环境变量"
+    )
+
+
+class EnsembleCreateRequest(BaseModel):
+    """集合预报运行请求（O3）。"""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    scheme_id: str | None = Field(
+        default=None, description="方案编号；为空时使用当前激活方案"
+    )
+    max_workers: int | None = Field(
+        default=None, ge=1, le=16, description="并行计算线程数"
+    )
+    operator: str = Field(default="system", min_length=1, description="操作人")

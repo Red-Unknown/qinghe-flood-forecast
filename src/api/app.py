@@ -1,7 +1,8 @@
 """青河流域洪水预报系统 FastAPI 应用。
 
-路由严格按 ``src/service/api_contract.md`` 的冻结服务契约编排；本模块只负责
-HTTP 传输层，不做业务计算。
+路由严格按 ``src/service/api_contract.md`` 的冻结服务契约编排，并扩展
+O1（实时校正）、O2（预警推送与回执）、O3（集合预报）与 O4（Web 工作台）。
+本模块只负责 HTTP 传输层与静态页面托管，不做核心水文计算。
 """
 
 from __future__ import annotations
@@ -11,6 +12,8 @@ import json
 import logging
 import math
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated, Any
@@ -18,10 +21,14 @@ from typing import Annotated, Any
 import matplotlib
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from src.api.deps import get_repo
 from src.api.schemas import (
+    AlertNotifyRequest,
+    CorrectionRequest,
+    EnsembleCreateRequest,
     ForecastCreateRequest,
     IngestRequest,
     IssueRequest,
@@ -29,6 +36,13 @@ from src.api.schemas import (
 )
 from src.repository.db import PROJECT_ROOT, open_repository
 from src.repository.repo import Repository
+from src.service.alerts import list_alerts_and_notifications, notify_forecast_alerts
+from src.service.correction_service import run_realtime_correction
+from src.service.ensemble_service import (
+    get_ensemble_forecast,
+    list_ensemble_forecasts,
+    run_ensemble_forecast,
+)
 from src.service.forecast import create_forecast, get_forecast, list_forecasts
 from src.service.ingest_service import ingest_event
 from src.service.issuer import ALLOWED_ISSUE_ROLES, issue_forecast, replay_forecast
@@ -36,7 +50,7 @@ from src.service.scheme import activate_scheme, add_scheme, list_schemes
 
 try:
     from src.service.scheduler import start_scheduler, stop_scheduler
-except ImportError:  # W-05 可能尚未交付调度器，API 本身仍须可启动
+except ImportError:  # 调度器不可用时 API 本身仍须可启动
     def start_scheduler() -> None:
         return None
 
@@ -47,19 +61,45 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib import font_manager  # noqa: E402
 
-_CJK_FONTS = ("Microsoft YaHei", "SimHei", "Noto Sans SC", "Noto Sans CJK SC")
+_CJK_FONTS = (
+    "Microsoft YaHei",
+    "SimHei",
+    "WenQuanYi Micro Hei",
+    "WenQuanYi Zen Hei",
+    "Noto Sans SC",
+    "Noto Sans CJK SC",
+)
 _installed_fonts = {font.name for font in font_manager.fontManager.ttflist}
+_HAS_CJK_FONT = False
 for _font in _CJK_FONTS:
     if _font in _installed_fonts:
         matplotlib.rcParams["font.sans-serif"] = [_font, "DejaVu Sans"]
         matplotlib.rcParams["axes.unicode_minus"] = False
+        _HAS_CJK_FONT = True
         break
 
 logger = logging.getLogger(__name__)
+WEB_DIR = PROJECT_ROOT / "src" / "web"
 
 RepoDependency = Annotated[Repository, Depends(get_repo)]
 
-app = FastAPI(title="青河流域洪水预报系统 API", version="1.0.0")
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    try:
+        start_scheduler()
+    except Exception as exc:  # 调度器不可用时不应阻断 API 启动
+        logger.warning("调度器启动失败，API 继续运行: %s", exc)
+    try:
+        yield
+    finally:
+        try:
+            stop_scheduler()
+        except Exception as exc:  # 关停失败不影响进程退出
+            logger.warning("调度器停止失败: %s", exc)
+
+
+app = FastAPI(title="青河流域洪水预报系统 API", version="1.0.0", lifespan=_lifespan)
 # 开发期允许所有来源；部署到生产环境前应收敛白名单。
 app.add_middleware(
     CORSMiddleware,
@@ -68,6 +108,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+if WEB_DIR.is_dir():
+    app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
 
 
 def _error_detail(exc: Exception) -> str:
@@ -96,20 +139,13 @@ def _value_error(_: Request, exc: ValueError) -> JSONResponse:
     return JSONResponse(status_code=400, content={"detail": _error_detail(exc)})
 
 
-@app.on_event("startup")
-def _on_startup() -> None:
-    try:
-        start_scheduler()
-    except Exception as exc:  # 调度器不可用时不应阻断 API 启动
-        logger.warning("调度器启动失败，API 继续运行: %s", exc)
-
-
-@app.on_event("shutdown")
-def _on_shutdown() -> None:
-    try:
-        stop_scheduler()
-    except Exception as exc:  # 关停失败不影响进程退出
-        logger.warning("调度器停止失败: %s", exc)
+@app.get("/", include_in_schema=False)
+def web_index() -> FileResponse:
+    """O4 预报值班工作台首页。"""
+    index_path = WEB_DIR / "index.html"
+    if not index_path.is_file():
+        raise HTTPException(status_code=404, detail="Web 工作台页面未找到")
+    return FileResponse(index_path)
 
 
 @app.get("/health", tags=["health"], summary="健康检查")
@@ -143,7 +179,12 @@ def health() -> dict[str, Any]:
     summary="摄取场次 CSV 并入库",
 )
 def ingest(payload: IngestRequest) -> dict[str, Any]:
-    return ingest_event(payload.event_id, payload.csv_path, payload.strict)
+    return ingest_event(
+        payload.event_id,
+        payload.csv_path,
+        payload.strict,
+        csv_content=payload.csv_content,
+    )
 
 
 @app.post(
@@ -246,24 +287,33 @@ def _render_hydrograph(
         if not isinstance(point, dict):
             continue
         x_value = _pick(point, _X_KEYS)
-        xs.append(_number(x_value) if isinstance(x_value, (int, float, str)) else index)
+        xs.append(float(index) if isinstance(x_value, str) else _number(x_value))
         obs.append(_number(_pick(point, _OBS_KEYS)))
         sim.append(_number(_pick(point, _SIM_KEYS)))
         rain.append(_number(_pick(point, _RAIN_KEYS)))
 
+    if _HAS_CJK_FONT:
+        lbl_obs, lbl_sim, lbl_rain = "实测流量", "预报流量", "面雨量"
+        title = f"预报 {forecast_id} 洪水过程线"
+        xlabel, ylabel, rlabel = "时段序号（Δt = 6 h）", "流量 (m³/s)", "面雨量 (mm)"
+    else:
+        lbl_obs, lbl_sim, lbl_rain = "Observed Q", "Simulated Q", "Rainfall"
+        title = f"Forecast {forecast_id} Hydrograph"
+        xlabel, ylabel, rlabel = "Time Step (dt = 6 h)", "Flow (m3/s)", "Rainfall (mm)"
+
     fig, ax = plt.subplots(figsize=(9, 4.5), dpi=120)
-    ax.plot(xs, obs, color="#1f77b4", lw=1.8, label="实测流量")
-    ax.plot(xs, sim, color="#d62728", lw=1.6, ls="--", label="预报流量")
-    ax.set_title(f"预报 {forecast_id} 洪水过程线")
-    ax.set_xlabel("时段序号")
-    ax.set_ylabel("流量 (m³/s)")
+    ax.plot(xs, obs, color="#1f77b4", lw=1.8, label=lbl_obs)
+    ax.plot(xs, sim, color="#d62728", lw=1.6, ls="--", label=lbl_sim)
+    ax.set_title(title)
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel(ylabel)
     ax.grid(alpha=0.2)
 
     handles, labels = ax.get_legend_handles_labels()
     if overlay and any(not math.isnan(value) for value in rain):
         ax_right = ax.twinx()
-        ax_right.bar(xs, rain, width=0.6, color="#6baed6", alpha=0.35, label="面雨量")
-        ax_right.set_ylabel("面雨量 (mm)")
+        ax_right.bar(xs, rain, width=0.6, color="#6baed6", alpha=0.35, label=lbl_rain)
+        ax_right.set_ylabel(rlabel)
         handles_right, labels_right = ax_right.get_legend_handles_labels()
         handles += handles_right
         labels += labels_right
@@ -272,6 +322,64 @@ def _render_hydrograph(
     fig.tight_layout()
     buffer = io.BytesIO()
     fig.savefig(buffer, format=fmt, bbox_inches="tight")
+    plt.close(fig)
+    return buffer.getvalue()
+
+
+def _render_ensemble_fan(payload: dict[str, Any]) -> bytes:
+    bands = payload.get("bands", [])
+    risk = payload.get("risk", {})
+    xs = [int(b["step"]) for b in bands]
+    p05 = [float(b["p05"]) for b in bands]
+    p25 = [float(b["p25"]) for b in bands]
+    p50 = [float(b["p50"]) for b in bands]
+    p75 = [float(b["p75"]) for b in bands]
+    p95 = [float(b["p95"]) for b in bands]
+    obs = [
+        math.nan if b.get("q_obs") is None else float(b["q_obs"]) for b in bands
+    ]
+    warn_flow = float(risk.get("warning_flow", 500.0))
+    guar_flow = float(risk.get("guarantee_flow", 900.0))
+
+    if _HAS_CJK_FONT:
+        l90 = "90% 置信区间 (P5–P95)"
+        l50 = "50% 置信区间 (P25–P75)"
+        lp50 = "中位数 (P50)"
+        lobs = "基准实测流量"
+        lw, lg = f"警戒流量 ({warn_flow:.0f} m³/s)", f"保证流量 ({guar_flow:.0f} m³/s)"
+        title = (
+            f"集合预报置信区间扇形图（{payload['ensemble_id']}，"
+            f"{payload['member_count']} 情景）"
+        )
+        xlabel, ylabel = "时段序号（Δt = 6 h）", "流量 (m³/s)"
+    else:
+        l90 = "90% CI (P5-P95)"
+        l50 = "50% CI (P25-P75)"
+        lp50 = "Median (P50)"
+        lobs = "Observed Q"
+        lw, lg = f"Warning ({warn_flow:.0f} m3/s)", f"Guarantee ({guar_flow:.0f} m3/s)"
+        title = (
+            f"Ensemble Forecast Fan Chart ({payload['ensemble_id']}, "
+            f"{payload['member_count']} members)"
+        )
+        xlabel, ylabel = "Time Step (dt = 6 h)", "Flow (m3/s)"
+
+    fig, ax = plt.subplots(figsize=(9.5, 4.8), dpi=130)
+    ax.fill_between(xs, p05, p95, color="#93c5fd", alpha=0.45, label=l90)
+    ax.fill_between(xs, p25, p75, color="#3b82f6", alpha=0.35, label=l50)
+    ax.plot(xs, p50, color="#1d4ed8", lw=2.0, label=lp50)
+    if any(not math.isnan(v) for v in obs):
+        ax.plot(xs, obs, color="#111827", lw=1.6, ls=":", label=lobs)
+    ax.axhline(warn_flow, color="#d97706", ls="--", lw=1.2, label=lw)
+    ax.axhline(guar_flow, color="#dc2626", ls="--", lw=1.2, label=lg)
+    ax.set_title(title)
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel(ylabel)
+    ax.grid(alpha=0.2)
+    ax.legend(loc="upper right", fontsize=8)
+    fig.tight_layout()
+    buffer = io.BytesIO()
+    fig.savefig(buffer, format="png", bbox_inches="tight")
     plt.close(fig)
     return buffer.getvalue()
 
@@ -384,3 +492,95 @@ def replay(forecast_id: str) -> dict[str, Any]:
 )
 def audit(forecast_id: str, repo: RepoDependency) -> dict[str, Any]:
     return {"items": repo.list_audit(forecast_id)}
+
+
+@app.post(
+    "/api/v1/corrections/run",
+    responses={
+        400: {"description": "参数不合法"},
+        404: {"description": "场次或方案不存在"},
+    },
+    tags=["corrections"],
+    summary="运行实时滚动校正（O1）",
+)
+def corrections_run(payload: CorrectionRequest) -> dict[str, Any]:
+    return run_realtime_correction(
+        event_id=payload.event_id,
+        scheme_id=payload.scheme_id,
+        gain=payload.gain,
+        lead_steps=payload.lead_steps,
+        state_bias_scale=payload.state_bias_scale,
+        operator=payload.operator,
+    )
+
+
+@app.get("/api/v1/alerts", tags=["alerts"], summary="查询超警记录与推送回执（O2）")
+def read_alerts(
+    repo: RepoDependency,
+    forecast_id: str | None = None,
+    level: str | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+) -> dict[str, Any]:
+    return list_alerts_and_notifications(
+        repo, forecast_id=forecast_id, level=level, limit=limit
+    )
+
+
+@app.post(
+    "/api/v1/alerts/{forecast_id}/notify",
+    responses={
+        400: {"description": "预报未触发超警"},
+        404: {"description": "预报不存在"},
+    },
+    tags=["alerts"],
+    summary="手动补发/测试预警推送（O2）",
+)
+def notify_alerts(
+    forecast_id: str, payload: AlertNotifyRequest, repo: RepoDependency
+) -> dict[str, Any]:
+    return notify_forecast_alerts(repo, forecast_id, webhook_url=payload.webhook_url)
+
+
+@app.post(
+    "/api/v1/ensembles",
+    status_code=201,
+    tags=["ensembles"],
+    summary="运行 15 情景并行集合预报（O3）",
+)
+def create_ensemble(payload: EnsembleCreateRequest) -> dict[str, Any]:
+    return run_ensemble_forecast(
+        scheme_id=payload.scheme_id,
+        max_workers=payload.max_workers,
+        operator=payload.operator,
+    )
+
+
+@app.get("/api/v1/ensembles", tags=["ensembles"], summary="列出历史集合预报（O3）")
+def read_ensembles(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
+    return {"items": list_ensemble_forecasts(limit=limit)}
+
+
+@app.get(
+    "/api/v1/ensembles/{ensemble_id}",
+    responses={404: {"description": "集合预报不存在"}},
+    tags=["ensembles"],
+    summary="按编号读取集合预报（O3）",
+)
+def read_ensemble(ensemble_id: str) -> dict[str, Any]:
+    result = get_ensemble_forecast(ensemble_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"集合预报不存在: {ensemble_id}")
+    return result
+
+
+@app.get(
+    "/api/v1/ensembles/{ensemble_id}/fan.png",
+    responses={404: {"description": "集合预报不存在"}},
+    tags=["ensembles"],
+    summary="渲染集合预报置信区间扇形图 PNG（O3）",
+)
+def ensemble_fan_png(ensemble_id: str) -> Response:
+    result = get_ensemble_forecast(ensemble_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"集合预报不存在: {ensemble_id}")
+    return Response(content=_render_ensemble_fan(result), media_type="image/png")

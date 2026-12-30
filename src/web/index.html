@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>青河流域洪水预报值班工作台</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-title">青河流域洪水预报值班工作台</div>
+      <div class="brand-sub">河海大学《领域软件工程》大作业 · 新安江模型引擎 + 全选做（O1~O4）</div>
+    </div>
+    <div class="status-group">
+      <span class="pill" id="health-pill">检测服务中…</span>
+      <span class="pill pill-info" id="active-scheme-pill">方案：加载中</span>
+      <span class="pill pill-warn">警戒 500 m³/s</span>
+      <span class="pill pill-danger">保证 900 m³/s</span>
+      <button class="btn btn-ghost" id="btn-refresh-all">刷新状态</button>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="forecast">1. 预报与签发 (M2/M3/M5)</button>
+    <button class="tab" data-tab="ingest">2. 数据入库质控 (M1)</button>
+    <button class="tab" data-tab="schemes">3. 方案管理 (M4)</button>
+    <button class="tab" data-tab="corr-alerts">4. 实时校正与预警 (O1/O2)</button>
+    <button class="tab" data-tab="ensemble">5. 集合预报 (O3)</button>
+  </nav>
+
+  <main class="container">
+    <!-- Tab 1: 预报与签发 -->
+    <section class="panel active" id="tab-forecast">
+      <div class="grid-2">
+        <div class="card">
+          <h2>发起一场新预报</h2>
+          <div class="form-row">
+            <label>洪水场次
+              <select id="fc-event">
+                <option value="event1">event1（率定场次）</option>
+                <option value="event2" selected>event2（率定场次，大洪水）</option>
+                <option value="event3">event3（率定场次）</option>
+                <option value="event4">event4（盲评检验场次）</option>
+              </select>
+            </label>
+            <label>预报方案
+              <select id="fc-scheme"></select>
+            </label>
+            <label>执行模式
+              <select id="fc-mode">
+                <option value="sync" selected>同步立即返回 (201)</option>
+                <option value="async">后台异步排队 (202)</option>
+              </select>
+            </label>
+            <label>操作人
+              <input id="fc-operator" value="值班预报员" />
+            </label>
+          </div>
+          <div class="actions">
+            <button class="btn btn-primary" id="btn-run-forecast">运行预报</button>
+            <span class="hint" id="fc-msg"></span>
+          </div>
+
+          <div class="kpi-grid" id="fc-kpis">
+            <div class="kpi"><div class="kpi-label">确定性系数 DC</div><div class="kpi-val" id="kpi-dc">—</div></div>
+            <div class="kpi"><div class="kpi-label">均方根误差 RMSE</div><div class="kpi-val" id="kpi-rmse">—</div></div>
+            <div class="kpi"><div class="kpi-label">洪峰误差</div><div class="kpi-val" id="kpi-peak">—</div></div>
+            <div class="kpi"><div class="kpi-label">峰现时差</div><div class="kpi-val" id="kpi-time">—</div></div>
+          </div>
+
+          <div id="fc-alerts-box" class="alert-banner hidden"></div>
+        </div>
+
+        <div class="card">
+          <h2>过程线对比图（实测 vs 预报 + 面雨量）</h2>
+          <div class="img-box" id="fc-img-box">
+            <div class="empty">点击左侧「运行预报」或从下方列表选择一条记录查看过程线。</div>
+          </div>
+          <div class="actions" id="fc-detail-actions">
+            <select id="issue-role">
+              <option value="validator">validator（有签发权限）</option>
+              <option value="guest">guest（演示 403 拦截）</option>
+            </select>
+            <button class="btn btn-primary" id="btn-issue" disabled>签发预报</button>
+            <button class="btn btn-secondary" id="btn-replay" disabled>重放校验</button>
+            <button class="btn btn-ghost" id="btn-audit" disabled>查看审计日志</button>
+          </div>
+          <pre class="console" id="fc-action-out">等待操作…</pre>
+        </div>
+      </div>
+
+      <div class="card mt-16">
+        <div class="card-head">
+          <h2>历史预报列表</h2>
+          <button class="btn btn-ghost" id="btn-reload-forecasts">刷新列表</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>预报编号</th><th>场次</th><th>状态</th><th>DC</th><th>RMSE</th>
+                <th>告警</th><th>快照编号</th><th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="fc-table-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 2: 数据入库质控 -->
+    <section class="panel" id="tab-ingest">
+      <div class="grid-2">
+        <div class="card">
+          <h2>从服务器文件路径入库（正常场次）</h2>
+          <div class="form-row">
+            <label>场次编号
+              <input id="ing-event" value="event1" />
+            </label>
+            <label>CSV 路径
+              <input id="ing-path" value="青河流域数据包-学生版/events/event1.csv" />
+            </label>
+            <label class="inline-check">
+              <input type="checkbox" id="ing-strict" checked /> 严格模式（脏数据 400 拒收）
+            </label>
+          </div>
+          <div class="actions">
+            <button class="btn btn-ghost" data-fill-event="event1">填 event1</button>
+            <button class="btn btn-ghost" data-fill-event="event2">填 event2</button>
+            <button class="btn btn-ghost" data-fill-event="event3">填 event3</button>
+            <button class="btn btn-primary" id="btn-ingest-path">执行入库质控</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>在线粘贴 CSV 演示拦截（负值 / 缺测）</h2>
+          <p class="hint">无需上传本地文件，直接提交 CSV 文本验证严格模式返回 400 且保留 raw_id 留档。</p>
+          <textarea id="ing-csv-text" rows="6" placeholder="点击下方按钮填入示例脏数据…"></textarea>
+          <div class="actions">
+            <button class="btn btn-secondary" id="btn-fill-dirty">填入负雨量示例</button>
+            <button class="btn btn-primary" id="btn-ingest-text">提交文本校验</button>
+          </div>
+        </div>
+      </div>
+      <div class="card mt-16">
+        <h2>质控回执</h2>
+        <pre class="console" id="ing-out">尚未执行入库。</pre>
+      </div>
+    </section>
+
+    <!-- Tab 3: 方案管理 -->
+    <section class="panel" id="tab-schemes">
+      <div class="grid-2">
+        <div class="card">
+          <h2>已登记预报方案（点击可热切换）</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>方案编号</th><th>模型版本</th><th>参数文件</th><th>状态</th><th>操作</th></tr>
+              </thead>
+              <tbody id="scheme-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <h2>新增或更新方案</h2>
+          <div class="form-row">
+            <label>方案编号 <input id="sch-id" placeholder="例如 initial-baseline" /></label>
+            <label>模型版本 <input id="sch-model" value="xaj-v2-linear-reservoir" /></label>
+            <label>参数路径
+              <select id="sch-param">
+                <option value="params/qinghe/calib-v1.yaml">params/qinghe/calib-v1.yaml（主率定）</option>
+                <option value="params/qinghe/calib-v1-alt.yaml">params/qinghe/calib-v1-alt.yaml（异参同效备选）</option>
+                <option value="params/qinghe/initial.yaml">params/qinghe/initial.yaml（未率定初值）</option>
+              </select>
+            </label>
+            <label>流域配置 <input id="sch-basin" value="configs/basin.yaml" /></label>
+            <label class="inline-check"><input type="checkbox" id="sch-activate" /> 保存后立即激活</label>
+          </div>
+          <div class="actions">
+            <button class="btn btn-primary" id="btn-save-scheme">保存方案</button>
+          </div>
+          <pre class="console" id="sch-out">等待操作…</pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 4: O1 实时校正 & O2 预警中心 -->
+    <section class="panel" id="tab-corr-alerts">
+      <div class="grid-2">
+        <div class="card">
+          <h2>O1 实时滚动校正（严格因果反馈）</h2>
+          <p class="hint">每一步先用上一时段的状态做预报，拿到当期实测流量后再按增益系数回调状态，杜绝未来信息泄露。</p>
+          <div class="form-row">
+            <label>场次
+              <select id="corr-event">
+                <option value="event1">event1</option>
+                <option value="event2" selected>event2</option>
+                <option value="event3">event3</option>
+              </select>
+            </label>
+            <label>方案 <select id="corr-scheme"></select></label>
+            <label>反馈增益 (0~1) <input id="corr-gain" type="number" step="0.05" min="0" max="1" value="0.35" /></label>
+            <label>初始蓄水偏差倍数 <input id="corr-bias" type="number" step="0.1" min="0.2" max="1.8" value="0.5" /></label>
+          </div>
+          <div class="actions">
+            <button class="btn btn-primary" id="btn-run-corr">运行实时校正</button>
+          </div>
+          <div class="kpi-grid">
+            <div class="kpi"><div class="kpi-label">开环 DC / RMSE</div><div class="kpi-val small" id="corr-open">—</div></div>
+            <div class="kpi"><div class="kpi-label">校正后 DC / RMSE</div><div class="kpi-val small" id="corr-after">—</div></div>
+            <div class="kpi"><div class="kpi-label">RMSE 下降幅度</div><div class="kpi-val small" id="corr-imp">—</div></div>
+          </div>
+          <div class="svg-box" id="corr-chart"><div class="empty">点击「运行实时校正」生成对比曲线。</div></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>O2 超警记录与推送回执</h2>
+            <button class="btn btn-ghost" id="btn-reload-alerts">刷新预警</button>
+          </div>
+          <div class="form-row">
+            <label>选择超警预报补发 <input id="notify-fc-id" placeholder="填入预报编号" /></label>
+            <label>测试 Webhook URL（可选） <input id="notify-url" placeholder="https://example.com/webhook" /></label>
+          </div>
+          <div class="actions">
+            <button class="btn btn-primary" id="btn-notify">补发/测试推送</button>
+            <span class="hint" id="notify-msg"></span>
+          </div>
+          <h3 class="mt-12">超警记录 (alerts)</h3>
+          <div class="table-wrap compact">
+            <table>
+              <thead><tr><th>级别</th><th>预报编号</th><th>洪峰</th><th>阈值</th><th>时间</th></tr></thead>
+              <tbody id="alerts-body"></tbody>
+            </table>
+          </div>
+          <h3 class="mt-12">推送回执 (alert_notifications)</h3>
+          <div class="table-wrap compact">
+            <table>
+              <thead><tr><th>通道</th><th>状态</th><th>目标</th><th>状态码/说明</th></tr></thead>
+              <tbody id="notifs-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 5: O3 集合预报 -->
+    <section class="panel" id="tab-ensemble">
+      <div class="card">
+        <h2>O3 集合预报（15 个降雨情景多线程并行）</h2>
+        <p class="hint">读取数据包 <code>集合预报情景.csv</code>（5 个雨量缩放 × 3 个时移），并行跑 15 次新安江模型并计算超警概率与置信区间。</p>
+        <div class="form-row">
+          <label>方案 <select id="ens-scheme"></select></label>
+          <label>并行线程数 <input id="ens-workers" type="number" min="1" max="16" value="4" /></label>
+          <label>操作人 <input id="ens-operator" value="值班预报员" /></label>
+        </div>
+        <div class="actions">
+          <button class="btn btn-primary" id="btn-run-ens">运行 15 情景并行集合预报</button>
+          <span class="hint" id="ens-msg"></span>
+        </div>
+        <div class="kpi-grid">
+          <div class="kpi"><div class="kpi-label">超警戒 (500) 概率</div><div class="kpi-val" id="ens-warn-prob">—</div></div>
+          <div class="kpi"><div class="kpi-label">超保证 (900) 概率</div><div class="kpi-val" id="ens-guar-prob">—</div></div>
+          <div class="kpi"><div class="kpi-label">洪峰区间 (最小~最大)</div><div class="kpi-val small" id="ens-peak-range">—</div></div>
+          <div class="kpi"><div class="kpi-label">90% 区间覆盖率 / 耗时</div><div class="kpi-val small" id="ens-cov-time">—</div></div>
+        </div>
+      </div>
+
+      <div class="grid-2 mt-16">
+        <div class="card">
+          <h2>置信区间扇形图（50% / 90%）</h2>
+          <div class="img-box" id="ens-img-box"><div class="empty">尚未运行集合预报。</div></div>
+        </div>
+        <div class="card">
+          <h2>15 个情景成员明细</h2>
+          <div class="table-wrap compact">
+            <table>
+              <thead><tr><th>编号</th><th>缩放</th><th>时移</th><th>总雨量</th><th>洪峰</th><th>超警</th></tr></thead>
+              <tbody id="ens-members-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -11,7 +11,7 @@ from ..core.config import load_basin_config, load_mechanics_config, load_params
 from ..core.metrics import dc_coefficient, peak_error, peak_time_error, rmse
 from ..core.simulate import simulate
 from . import replay_core
-from .alerts import threshold_alerts
+from .alerts import dispatch_alert_notifications, threshold_alerts
 from .pipeline import load_event_frame
 from .replay_core import LazyRepository, canonical_json, utc8_now
 from .snapshot import create_snapshot
@@ -140,9 +140,20 @@ def create_forecast(
             operator,
             input_source,
         )
+        dispatched_alerts: list[dict[str, Any]] = []
         for alert in alerts:
-            repo.insert_alert(
+            alert_id = repo.insert_alert(
                 forecast_id, alert["level"], alert["threshold"], alert["value"], utc8_now()
+            )
+            dispatched_alerts.append({**alert, "alert_id": alert_id})
+        if dispatched_alerts:
+            dispatch_alert_notifications(
+                repo,
+                forecast_id,
+                event_id,
+                dispatched_alerts,
+                basin_cfg["business"],
+                mech_cfg,
             )
         repo.update_forecast(forecast_id, snapshot_id=snapshot_id)
 

@@ -58,13 +58,18 @@ Compose 健康探活每 30 秒执行一次（超时 5 秒、连续 5 次失败�
 docker compose exec api python -c "import urllib.request;print(urllib.request.urlopen('http://localhost:8000/health',timeout=3).read().decode())"
 ```
 
-正常响应示例（HTTP 200）：
+正常响应示例（HTTP 200，2026-12-30 真机 Docker 实测）：
 
 ```json
-{"status":"ok","version":"1.0.0","db":"ok","ts":"2026-11-24T22:35:10.123456+08:00"}
+{"status":"ok","version":"1.0.0","db":"ok","ts":"2026-12-30T14:26:05.174354+08:00"}
 ```
 
 `db` 为 `error` 表示 SQLite 打开或查询失败；进程无法连接时 `urlopen` 抛异常，对应 healthcheck 失败计数增加。
+
+### 1.4.1 可选环境变量（O2 预警推送）
+
+- `QINGHE_ALERT_WEBHOOK`：外部预警 Webhook 接收地址（HTTP POST JSON）。未配置时系统自动将 `webhook` 通道记为 `skipped`，但站内日志通道 `inbox_log` 仍会正常落库到 `alert_notifications` 表，不会阻塞预报。
+- `QINGHE_SIGN_KEY`：预报快照 HMAC-SHA256 签名密钥，未设置时回退到 `configs/mechanics.yaml` 中的本地开发默认密钥。
 
 ### 1.5 已知限制
 
