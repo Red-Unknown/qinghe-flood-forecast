@@ -32,7 +32,7 @@ def _qc_settings(cfg: dict[str, Any] | None) -> dict[str, Any]:
     marks = _setting(source, ("qc", "missing_marks"), [-999, -999.0])
     interp = _setting(source, ("qc", "interpolation"), {})
     return {
-        "marks": tuple(marks) if isinstance(marks, (list, tuple)) else (-999, -999.0),
+        "marks": tuple(marks) if isinstance(marks, list | tuple) else (-999, -999.0),
         "enabled": bool(interp.get("enabled", True)) if isinstance(interp, dict) else True,
         "max_steps": int(interp.get("max_consecutive_steps", 2)) if isinstance(interp, dict) else 2,
         "atol": float(_setting(source, ("mechanics", "thiessen_atol"), 0.2)),

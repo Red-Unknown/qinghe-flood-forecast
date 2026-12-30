@@ -1,6 +1,6 @@
 # 青河流域洪水预报系统
 
-河海大学《软件工程》课程大作业 · 一期引擎率定 + 二期完整系统交付
+河海大学《软件工程》课程大作业 · 一期引擎率定 + 二期完整系统交付 · GitHub：<https://github.com/Red-Unknown/qinghe-flood-forecast>
 
 ## 项目概述
 

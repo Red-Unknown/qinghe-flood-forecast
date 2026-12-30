@@ -37,9 +37,9 @@ def _now() -> str:
 
 def _cell(value: Any) -> Any:
     """把外部数据归一化为 sqlite3 可直接绑定的标量或 JSON 文本。"""
-    if value is None or isinstance(value, (str, int, float)):
+    if value is None or isinstance(value, str | int | float):
         return value
-    if isinstance(value, (dict, list, tuple)):
+    if isinstance(value, dict | list | tuple):
         return json.dumps(value, ensure_ascii=False)
     if hasattr(value, "item"):  # numpy 标量
         return value.item()
