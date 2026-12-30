@@ -14,14 +14,21 @@ ROOT = Path(__file__).resolve().parents[1]
 
 ALLOWED_TYPES = frozenset(
     {
+        # 仅收录 Mermaid 官方支持的图类型；`usecaseDiagram` 等 PlantUML 语法
+        # 不在白名单内，否则会让渲染时必然报错的图块通过检查。
         "flowchart",
         "graph",
         "sequenceDiagram",
-        "usecaseDiagram",
         "classDiagram",
         "stateDiagram",
+        "stateDiagram-v2",
         "erDiagram",
         "gantt",
+        "journey",
+        "pie",
+        "mindmap",
+        "timeline",
+        "requirementDiagram",
     }
 )
 OPEN_FENCE = re.compile(r"^\s*```mermaid\s*$")

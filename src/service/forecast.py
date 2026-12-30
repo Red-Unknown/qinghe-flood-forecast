@@ -7,11 +7,12 @@ from typing import Any
 
 import numpy as np
 
-from ..core.config import event_path, load_basin_config, load_mechanics_config, load_params
+from ..core.config import load_basin_config, load_mechanics_config, load_params
 from ..core.metrics import dc_coefficient, peak_error, peak_time_error, rmse
 from ..core.simulate import simulate
-from ..ingestion.reader import read_event_csv
 from . import replay_core
+from .alerts import threshold_alerts
+from .pipeline import load_event_frame
 from .replay_core import LazyRepository, canonical_json, utc8_now
 from .snapshot import create_snapshot
 
@@ -92,7 +93,7 @@ def create_forecast(
         basin_cfg = load_basin_config()
         mech_cfg = load_mechanics_config()
         prm = load_params(scheme["param_version"])
-        input_df = read_event_csv(event_path(event_id, basin_cfg))
+        input_df, input_source = load_event_frame(event_id, basin_cfg, repo)
         q_obs = input_df["实测流量Q(m3/s)"].to_numpy(float)
         state0 = replay_core.load_state0(event_id, basin_cfg)
         result = simulate(
@@ -110,6 +111,9 @@ def create_forecast(
             "time_error": peak_time_error(q_obs, q_sim),
         }
         warnings = replay_core.warnings_as_dicts(result.warnings)
+        # 防汛特征值越限：并入 warnings 供值班端主动发现，快照落盘后再写 alerts 表。
+        alerts = threshold_alerts(float(q_sim.max()), basin_cfg["business"])
+        warnings = [*alerts, *warnings]
         hydrograph = replay_core.build_hydrograph(input_df, q_sim)
 
         repo.update_forecast(
@@ -134,7 +138,12 @@ def create_forecast(
             metrics,
             warnings,
             operator,
+            input_source,
         )
+        for alert in alerts:
+            repo.insert_alert(
+                forecast_id, alert["level"], alert["threshold"], alert["value"], utc8_now()
+            )
         repo.update_forecast(forecast_id, snapshot_id=snapshot_id)
 
         return {

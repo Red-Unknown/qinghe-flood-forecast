@@ -25,8 +25,13 @@ def _scan_queued() -> None:
     try:
         queued, _ = repo.list_forecasts(status="queued")
         for row in queued:
+            # 必须复用原编号：create_forecast 已预置 queued 行时跳过插入，
+            # 否则每轮巡检都会新建一条记录，原行永远停在 queued。
             outcome = create_forecast(
-                row["event_id"], scheme_id=row["scheme_id"], operator="scheduler"
+                row["event_id"],
+                scheme_id=row["scheme_id"],
+                operator="scheduler",
+                forecast_id=row["forecast_id"],
             )
             if outcome["status"] != "success":
                 _logger.warning("巡检预报失败 %s: %s", row["forecast_id"], outcome["error"])

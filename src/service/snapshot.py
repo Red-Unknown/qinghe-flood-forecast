@@ -25,10 +25,12 @@ def create_snapshot(
     metrics: dict[str, float],
     warnings: list[dict[str, Any]],
     operator: str,
+    input_source: str = "未记录",
 ) -> str:
     """写出五件套快照并登记到仓储，返回 ``snap-<forecast_id>``。
 
     ``prm`` 保留在冻结签名中；实际参数指纹取参数文件字节，保证可复现。
+    ``input_source`` 记录本次输入取自质控库还是现场质控的原始 CSV。
     """
     del prm, event_id
 
@@ -53,6 +55,7 @@ def create_snapshot(
         "scheme_id": scheme["scheme_id"],
         "model_version": scheme["model_version"],
         "param_version": scheme["param_version"],
+        "input_source": input_source,
         "param_sha256": param_sha256,
         "basin_config_sha256": basin_sha256,
         "input_sha256": input_sha256,

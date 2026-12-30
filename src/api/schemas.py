@@ -21,6 +21,11 @@ class IngestRequest(BaseModel):
         description="CSV 文件路径（绝对路径或相对项目根目录）",
         examples=["tests/data/event1_正常.csv"],
     )
+    strict: bool = Field(
+        default=True,
+        description="严格模式：除短时缺测插补外，任何质控问题都拒绝入表（默认开启）",
+        examples=[True],
+    )
 
 
 class ForecastCreateRequest(BaseModel):

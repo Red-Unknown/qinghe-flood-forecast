@@ -17,7 +17,12 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 
 # 运行时可写目录；数据卷挂在 /app/data 与 /app/figures 后仍需目录存在。
-RUN mkdir -p data/db data/snapshots data/exports figures
+# 以非 root 用户运行：容器内进程只持有 /app 与卷的写权限，不做系统级操作。
+RUN useradd --create-home --uid 10001 appuser \
+    && mkdir -p data/db data/snapshots data/exports figures \
+    && chown -R appuser:appuser /app
+
+USER appuser
 
 EXPOSE 8000
 

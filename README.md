@@ -20,7 +20,7 @@ flowchart TD
     L3 -->|过程线 指标 告警| L4
     L4 -->|预报结果 快照登记| L5
     L5 -->|签发 重放 审计查询| L4
-    L5 -->|瀑布图 PNG SVG JSON| L5
+    L5 -->|过程线 PNG SVG 与 JSON 导出| 用户
 ```
 
 五层职责：接入层解析 `utf-8-sig` 原始 CSV 并做缺测/负值/乱序/间隔/泰森/重复六类质控；仓储层用接口抽象隔离单文件 SQLite；模型服务层调用纯函数核心并管理快照；应用层编排预报、方案、签发、重放与审计；最外层以 FastAPI 暴露 14 个操作并导出 PNG/SVG/JSON。
@@ -48,12 +48,12 @@ src/
                               模拟主循环、水量平衡、指标、类型、配置
   ingestion/                  读取器、质控、泰森权重
   repository/                 SQLite 连接、仓储实现、schema.sql（幂等建表）
-  service/                    预报、方案、摄取、签发、重放、调度、快照
+  service/                    预报、输入装配、方案、摄取、签发、重放、调度、快照
   api/                        FastAPI app、依赖注入、Pydantic schemas
   cli/evaluate.py             检验场次一次性盲评与 0.85 硬门禁
 tests/
   unit/                       纯函数、水量平衡、指标、配置、质控单测
-  contract/                   API 契约测试（14 操作对齐 openapi.yaml）
+  contract/                   API 契约测试（14 操作、请求字段与错误映射）
   e2e/                        入库→预报→查询→签发端到端
   regression/                 黄金回归（四场 DC 与参数指纹）
   test_event4_isolation.py    检验场次隔离守卫
@@ -111,7 +111,7 @@ PowerShell 用 `$env:PYTHONUTF8="1"`、`$env:PYTHONIOENCODING="utf-8"` 替代 `s
 质量门禁与回归：
 
 ```bash
-python -m pytest tests -q                        # 49 passed
+python -m pytest tests -q                        # 72 passed
 python -m ruff check .                           # All checks passed
 python -m flake8 src tests --max-line-length=100 # clean
 python tests/regression.py                       # 四场 DC 偏差 0.000000
@@ -138,7 +138,7 @@ python -m src.cli.evaluate --event event4 --params params/qinghe/calib-v1.yaml -
 | 方法 | 路径 | 用途 |
 |---|---|---|
 | GET | `/health` | 健康检查，执行 `SELECT 1` 检查 SQLite |
-| POST | `/api/v1/ingest` | 场次 CSV 摄取与质控入库 |
+| POST | `/api/v1/ingest` | 场次 CSV 摄取与质控入库；默认严格模式，脏数据 400 |
 | POST | `/api/v1/forecasts` | 创建预报，sync 返回 201 / async 返回 202 |
 | GET | `/api/v1/forecasts/{forecast_id}` | 按编号读取完整预报与过程线 |
 | GET | `/api/v1/forecasts` | 分页查询预报列表 |
@@ -156,7 +156,7 @@ python -m src.cli.evaluate --event event4 --params params/qinghe/calib-v1.yaml -
 
 - 文档：`README.md`、`docs/SRS.md`、`docs/REPORT.md`、`docs/openapi.yaml`、`docs/OPS_MANUAL.md`。
 - 图表：`figures/hydrographs.png`、`figures/hydrographs.svg`、`figures/metrics_table.csv`、`figures/metrics.json`、`figures/sensitivity.csv`、`figures/sensitivity.png`、`figures/equifinality.csv`、`figures/equifinality.png`。
-- 测试：30 个单元测试、7 个契约/端到端测试、黄金回归、检验场次隔离守卫；CI 在 push/PR 上执行全部门禁。
+- 测试：49 个单元测试、11 个契约/端到端测试、黄金回归、检验场次隔离守卫；CI 在 push/PR 上执行全部门禁。
 - 守门脚本：`scripts/check_openapi.py`、`scripts/check_mermaid.py`、`scripts/check_docs.py`，均以退出码 0 为通过。
 
 ## 免责声明

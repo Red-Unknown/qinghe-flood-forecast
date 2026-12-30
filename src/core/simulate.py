@@ -11,7 +11,7 @@ from collections.abc import Mapping, Sequence
 import numpy as np
 
 from .evapotranspire import evapotranspire
-from .route import DEFAULT_U_CONV, muskingum, route
+from .route import DEFAULT_DT_H, DEFAULT_U_CONV, muskingum, route
 from .runoff import runoff
 from .split_sources import split_sources
 from .types import (
@@ -21,7 +21,7 @@ from .types import (
     check_param_keys,
     check_state_keys,
 )
-from .water_balance import check_soil_balance, make_warning
+from .water_balance import check_event_closure, check_soil_balance, make_warning
 
 
 def simulate(
@@ -33,11 +33,13 @@ def simulate(
     u_conv: float | None = None,
     tol: float = 1e-6,
     floor: float = 1.0,
+    dt_h: float | None = None,
 ) -> SimulationResult:
     """运行一场洪水的过程模拟。
 
     ``u_conv`` 建议由调用方传入 ``load_basin_config()["basin"]["u_conv"]``；
     未传入时回退为 ``2000 / (3.6 * 6)``（教学版流域面积/时段长）。
+    ``dt_h`` 为河道演算的时段长，未传入时回退 6 h（与教学版数据一致）。
     """
     check_param_keys(prm)
     check_state_keys(state0)
@@ -67,6 +69,10 @@ def simulate(
 
     QS0 = state0.get("QS", 0.0)
     QI0, QG0 = state0["QI"], state0["QG"]
+    W_start = WU + WL + WD
+    S_start = S
+    trunc_w_total = 0.0
+    trunc_s_total = 0.0
     E_a = np.zeros(n)
     R_a = np.zeros(n)
     W_a = np.zeros(n)
@@ -98,21 +104,41 @@ def simulate(
             warnings.append(
                 make_warning(t, "W", W1_raw, W1, "土壤蓄水越界截断")
             )
+        trunc_w_total += abs(trunc_w)
         WU = min(W1, prm["WUM"])
         WL = min(max(W1 - WU, 0.0), prm["WLM"])
         WD = max(W1 - WU - WL, 0.0)
 
         # 三水源划分（仅透水面积产流部分）；自由水守恒断言在内部完成。
+        S_before = S
         RS, RI, RG, S = split_sources(
             R_perm, FR, S, prm, collector=warnings, tol=tol, floor=floor, step=t
         )
+        # 自由水下界截断量单独累计，供整场闭合校验使用（上界溢出已补回 RS）。
+        S_raw = S_before + R_perm - (RS + RI + RG)
+        trunc_s_total += abs(min(S_raw - S, 0.0))
         RSs[t] = RS + RIM + W_over  # 不透水产流与串层溢出直接进入地表
         RIa[t], RGa[t] = RI, RG
         E_a[t], R_a[t], W_a[t], S_a[t] = E, R + RIM, W1, S
 
     QS, QI, QG = route(RSs, RIa, RGa, QS0, QI0, QG0, prm, u_conv=conv)
     Q_in = QS + QI + QG  # 流域出口（入库断面）流量
-    Q = muskingum(Q_in, prm["KE"], prm["X"])  # 河道演算至青河水文站
+    Q = muskingum(Q_in, prm["KE"], prm["X"], dt_h=DEFAULT_DT_H if dt_h is None else float(dt_h))
+
+    closure = check_event_closure(
+        P_arr,
+        E_a,
+        RSs + RIa + RGa,  # 三水源实际出流，串联土壤库与自由水库两侧
+        W_a,
+        S_a,
+        W_start=W_start,
+        S_start=S_start,
+        trunc_soil=trunc_w_total,
+        trunc_free=trunc_s_total,
+        impervious=prm["IM"],
+        tol=tol,
+        floor=floor,
+    )
 
     return SimulationResult(
         Q=Q,
@@ -138,4 +164,5 @@ def simulate(
         },
         warnings=warnings,
         balances=balances,
+        closure=closure,
     )

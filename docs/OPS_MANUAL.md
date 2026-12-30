@@ -68,6 +68,16 @@ docker compose exec api python -c "import urllib.request;print(urllib.request.ur
 
 ### 1.5 已知限制
 
+**容器以非 root 用户（uid 10001，`appuser`）运行**，只对 `/app` 与两个数据卷有写权限。命名卷首次创建时会从镜像继承目录属主，因此新卷直接可用；**若沿用旧版本（root 运行）创建的卷，卷内属主仍是 root，服务会因无法建库把 `/health` 报成 `db=error`**，处理方式二选一：
+
+```bash
+# 方式一：重建卷（会清空历史数据，先做第 2 节备份）
+docker compose down --volumes && docker compose up -d --build
+
+# 方式二：保留数据，仅修正属主
+docker compose run --rm --user root api chown -R 10001:10001 /app/data /app/figures
+```
+
 `python:3.12-slim` 不含中文字体。应用会把 matplotlib 字体回退到 DejaVu Sans，PNG/SVG 图仍能生成，但中文标题、图例、轴标签可能显示为方框。这是有意为之：不向镜像安装字体，避免镜像膨胀。如需中文标注，请在宿主/local 环境渲染，或自行在镜像内安装 CJK 字体后重建（超出本手册范围）。
 
 ---
@@ -168,7 +178,18 @@ docker compose up -d
 docker compose exec api python -c "import sqlite3,json;c=sqlite3.connect('/app/data/db/qinghe.db');rows=c.execute('select event_id,issues_json from raw_events order by id desc limit 5').fetchall();[print(e,json.loads(j or '[]')) for e,j in rows]"
 ```
 
+被拒收的报文不会丢：`raw_events` 先追加留档，400 的 detail 里带 `raw_id`，可用下面的语句直接取回原文与问题清单：
+
+```bash
+docker compose exec api python -c "import sqlite3,json;c=sqlite3.connect('/app/data/db/qinghe.db');r=c.execute('select source_uri,payload_text,issues_json from raw_events order by id desc limit 1').fetchone();print(r[0]);print(r[2])"
+```
+
 处置：按 `issues` 的 `row`/`column`/`message` 定位原始 CSV；数据源 `青河流域数据包-学生版/` 是只读原始资料，**不要直接改写**。用摄取接口提交修正后的 CSV（`POST /api/v1/ingest`，`csv_path` 为容器内可读路径），或修正后重新构建镜像。缺测比例升高列入 P2 巡检。
+
+补充两条入库语义（排障时必须知道）：
+
+- **重新摄取同一 `event_id` 会整体替换 `events` 中的该场次**，不是追加。历史上"重复导入导致一场 80 行"的隐患已由这条语义消除；`raw_events` 仍按提交次数追加，用于追溯每次提交。
+- 临时排查可显式传 `"strict": false`：问题行被剔除、其余行入库，回执的 `issues` 会列出全部问题；**排查完务必用 `strict: true` 重新摄取**恢复干净数据；否则残缺时间轴会让预报记为 `status=failed`，`error` 里直接给出断档行号（如“第 6 行与上一时段间隔 12 小时”），不会再算出看起来正常、实际错位的过程线。
 
 ### 3.2 模型服务异常（500 / 预报 failed）
 

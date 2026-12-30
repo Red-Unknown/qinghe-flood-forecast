@@ -90,6 +90,7 @@ def simulation_options(
     mechanics = mech_cfg.get("mechanics", {})
     return {
         "u_conv": float(basin_cfg["basin"]["u_conv"]),
+        "dt_h": float(basin_cfg["basin"]["dt_h"]),
         "tol": float(mechanics.get("water_balance_tol", 1e-6)),
         "floor": float(mechanics.get("balance_floor", 1.0)),
     }

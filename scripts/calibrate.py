@@ -58,13 +58,17 @@ def load_calibration_events(cfg: dict) -> list[dict]:
     return events
 
 
-def dcs_for(prm: dict[str, float], events: list[dict], u_conv: float) -> np.ndarray:
+def dcs_for(
+    prm: dict[str, float], events: list[dict], u_conv: float, dt_h: float
+) -> np.ndarray:
     """返回各率定场次的 DC。"""
     return np.array(
         [
             dc_coefficient(
                 ev["q"],
-                simulate(ev["p"], ev["em"], prm, ev["state0"], u_conv=u_conv).Q,
+                simulate(
+                    ev["p"], ev["em"], prm, ev["state0"], u_conv=u_conv, dt_h=dt_h
+                ).Q,
             )
             for ev in events
         ],
@@ -72,18 +76,18 @@ def dcs_for(prm: dict[str, float], events: list[dict], u_conv: float) -> np.ndar
     )
 
 
-def objective(x: np.ndarray, events: list[dict], u_conv: float) -> float:
+def objective(x: np.ndarray, events: list[dict], u_conv: float, dt_h: float) -> float:
     """最大化平均 DC，并对最差场次塌陷施加惩罚。"""
     prm = dict(zip(PARAM_NAMES, (float(v) for v in x), strict=False))
-    dcs = dcs_for(prm, events, u_conv)
+    dcs = dcs_for(prm, events, u_conv, dt_h)
     return 1.0 - float(dcs.mean()) + 0.001 * max(0.0, -float(dcs.min())) * 10.0
 
 
 def local_refine(x0: np.ndarray, bounds: list[tuple[float, float]],
-                 events: list[dict], u_conv: float) -> np.ndarray:
+                 events: list[dict], u_conv: float, dt_h: float) -> np.ndarray:
     """从 DE 最优点出发做 L-BFGS-B 与 Nelder-Mead 精化，保留更优解。"""
     best = np.clip(np.asarray(x0, float), [b[0] for b in bounds], [b[1] for b in bounds])
-    best_f = objective(best, events, u_conv)
+    best_f = objective(best, events, u_conv, dt_h)
     methods = (
         ("L-BFGS-B", {"maxiter": 250, "ftol": 1e-10, "gtol": 1e-7, "maxls": 40}),
         ("Nelder-Mead", {"maxiter": 600, "xatol": 1e-7, "fatol": 1e-9}),
@@ -93,7 +97,7 @@ def local_refine(x0: np.ndarray, bounds: list[tuple[float, float]],
             res = minimize(
                 objective,
                 best,
-                args=(events, u_conv),
+                args=(events, u_conv, dt_h),
                 method=method,
                 bounds=bounds,
                 options=options,
@@ -103,19 +107,19 @@ def local_refine(x0: np.ndarray, bounds: list[tuple[float, float]],
         if not np.all(np.isfinite(res.x)):
             continue
         candidate = np.clip(res.x, [b[0] for b in bounds], [b[1] for b in bounds])
-        value = objective(candidate, events, u_conv)
+        value = objective(candidate, events, u_conv, dt_h)
         if value < best_f:
             best, best_f = candidate, value
     return best
 
 
 def run_de(bounds: list[tuple[float, float]], events: list[dict],
-           u_conv: float, seed: int) -> np.ndarray:
+           u_conv: float, dt_h: float, seed: int) -> np.ndarray:
     """按任务书指定的超参数运行差分进化。"""
     res = differential_evolution(
         objective,
         bounds,
-        args=(events, u_conv),
+        args=(events, u_conv, dt_h),
         strategy="best1bin",
         popsize=15,
         maxiter=80,
@@ -141,7 +145,7 @@ def physically_distinct(a: dict[str, float], b: dict[str, float],
 
 
 def build_alt_by_perturbation(best_prm: dict[str, float], ranges: dict[str, list[float]],
-                              events: list[dict], u_conv: float,
+                              events: list[dict], u_conv: float, dt_h: float,
                               target_mean: float) -> dict[str, float] | None:
     """固定 KI/KG 为不同分配，重优化其余参数以保持样本内精度接近。"""
     base = np.array([best_prm[k] for k in PARAM_NAMES], float)
@@ -161,7 +165,7 @@ def build_alt_by_perturbation(best_prm: dict[str, float], ranges: dict[str, list
         def free_objective(y: np.ndarray, fixed: np.ndarray = trial) -> float:
             x = fixed.copy()
             x[free_idx] = y
-            return objective(x, events, u_conv)
+            return objective(x, events, u_conv, dt_h)
 
         res = differential_evolution(
             free_objective,
@@ -177,11 +181,11 @@ def build_alt_by_perturbation(best_prm: dict[str, float], ranges: dict[str, list
             workers=1,
             updating="immediate",
         )
-        y = local_refine(res.x, free_bounds, events, u_conv)
+        y = local_refine(res.x, free_bounds, events, u_conv, dt_h)
         candidate = trial.copy()
         candidate[free_idx] = y
         prm = dict(zip(PARAM_NAMES, (float(v) for v in candidate), strict=False))
-        mean_dc = float(dcs_for(prm, events, u_conv).mean())
+        mean_dc = float(dcs_for(prm, events, u_conv, dt_h).mean())
         if abs(mean_dc - target_mean) < 0.01 and physically_distinct(prm, best_prm, ranges):
             return prm
     return None
@@ -226,20 +230,23 @@ def main() -> None:
     cfg = load_basin_config()
     events = load_calibration_events(cfg)
     u_conv = float(cfg["basin"]["u_conv"])
+    dt_h = float(cfg["basin"]["dt_h"])
     spec = yaml.safe_load(INITIAL.read_text(encoding="utf-8"))
     ranges = spec["ranges"]
     bounds = [(float(ranges[k][0]), float(ranges[k][1])) for k in PARAM_NAMES]
 
     initial_prm = {k: float(v) for k, v in spec["params"].items()}
-    print_dc("=== 率定前（初始参数，场次 1-3）===", dcs_for(initial_prm, events, u_conv))
+    print_dc("=== 率定前（初始参数，场次 1-3）===", dcs_for(initial_prm, events, u_conv, dt_h))
 
     candidates: list[dict] = []
     for seed in (42, 2024):
-        x = local_refine(run_de(bounds, events, u_conv, seed), bounds, events, u_conv)
+        x = local_refine(
+            run_de(bounds, events, u_conv, dt_h, seed), bounds, events, u_conv, dt_h
+        )
         prm = to_param_dict(x, ranges)
-        dc = dcs_for(prm, events, u_conv)
+        dc = dcs_for(prm, events, u_conv, dt_h)
         candidates.append({"seed": seed, "x": x, "prm": prm, "dc": dc,
-                           "f": objective(x, events, u_conv)})
+                           "f": objective(x, events, u_conv, dt_h)})
         print_dc(f"=== 差分进化 seed={seed} + 局部精化后 ===", dc)
 
     best = min(candidates, key=lambda c: c["f"])
@@ -255,10 +262,10 @@ def main() -> None:
         alt_seed = other["seed"]
     else:
         alt_prm = build_alt_by_perturbation(
-            best["prm"], ranges, events, u_conv, float(best["dc"].mean())
+            best["prm"], ranges, events, u_conv, dt_h, float(best["dc"].mean())
         )
         if alt_prm is not None:
-            alt_dc = dcs_for(alt_prm, events, u_conv)
+            alt_dc = dcs_for(alt_prm, events, u_conv, dt_h)
             alt_seed = best["seed"]
 
     write_yaml(OUT_MAIN, best["prm"], ranges, best["dc"], events, best["seed"], "calib-v1")

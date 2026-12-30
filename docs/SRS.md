@@ -41,6 +41,7 @@
 | 检验 | 用 event4 一次性盲评，禁止回调参数；结果 DC = 0.999053。 |
 | 异参同效 | 不同参数组在样本内指标接近但物理含义不同；本项目两组样本内 DC 差 0.000009。 |
 | quality_flag | 数据质检标记；0 为原始有效，1 为短时缺测插补成功（仅允许连续 ≤ 2 个时段）。 |
+| 整场闭合 | 事件级对账：净雨总量 = 三水源出流总量 + 两端蓄水变化 + 截断，唯一允许的口径项是不透水面积产流 IM·ΣPE⁺。 |
 | append-only | 只增不改不删；`raw_events` 与 `audit_log` 由 SQLite 触发器强制，UPDATE/DELETE 直接中止。 |
 | 快照 | 一次预报固化的五件套：`input.csv`、`initial_state.json`、`manifest.json`、`result.json`、`signature.txt`。 |
 | 重放 | 从快照登记重新读取输入与参数并计算，校验 `identical=true` 且 `max_abs_diff=0.0`。 |
@@ -54,11 +55,12 @@
 ### 3.1 UC1 一键/定时预报
 
 - **FR-UC1-01（必须）** 系统必须提供同步创建预报接口，`POST /api/v1/forecasts` 在 `mode=sync` 下完成计算并返回 HTTP 201 及完整结果；`mode=async` 必须返回 HTTP 202 与 `forecast_id`，状态为 `queued`。
-- **FR-UC1-02（必须）** 预报必须按 6 h 时段长、40 步输入运行；面雨量由 6 站泰森权重加权得到，重算值与给定列偏差必须小于 atol = 0.2 mm，否则拒绝入库。
+- **FR-UC1-02（必须）** 预报必须按 6 h 时段长、40 步输入运行，且输入必须取自质控入库的 `events` 表；库中暂无该场次时才回退读取原始 CSV，并同样执行严格质控。面雨量由 6 站泰森权重加权得到，重算值与给定列偏差必须小于 atol = 0.2 mm，否则拒绝入库。
 - **FR-UC1-03（必须）** 核心必须逐时段执行水量平衡断言：土壤库 `|(P−E−R_perm−W_over)−(W1−W0)−trunc_W| < 1e-6·max(P,1.0)`；自由水 `|R_perm−(RS+RI+RG)−(S1−S0)−trunc_S| < 1e-6·max(R_perm,1.0)`。截断合法但必须单独记录告警。
 - **FR-UC1-04（必须）** 单场 40 步预报必须在单机上 2 秒内完成；结果包含 DC、RMSE、峰值误差、峰现时差与过程线；检验场次 event4 的 DC 必须 ≥ 0.85（实测 0.999053）。
 - **FR-UC1-05（应该）** 定时任务每 300 秒巡检一次 `queued` 状态并补跑；重试覆盖同一 `forecast_id`，不生成重复编号。
 - **FR-UC1-06（应该）** 预报结果超过 500 或 900 m³/s 时必须写入 `warnings` 与 `alerts` 表。
+- **FR-UC1-07（必须）** 每场模拟结束时必须再执行一次整场闭合断言 `|Σ(P−E) − Σ(RS+RI+RG) − ΔW − ΔS + IM·ΣPE⁺ − Σtrunc_W − Σtrunc_S| < 1e-6·max(ΣP,1.0)`，并把各项写入 `SimulationResult.closure`。逐时段式与状态更新式同源，只能发现算式漂移；整场式用三水源实际出流对账，能发现状态未跨时段传递与账目错位。
 
 ### 3.2 UC2 签发预报
 
@@ -87,16 +89,18 @@
 - **FR-UC5-02（必须）** 质控必须覆盖 6 类问题：`missing`（空值或 −999）、`negative`、`unordered`、`interval`（非 6 h）、`thiessen`（重算偏差 > 0.2 mm）、`duplicate`；严格模式下除插补成功外一律拒绝入库。
 - **FR-UC5-03（必须）** 插补只允许连续不超过 2 个时段且两端有效；插补单元格 `quality_flag=1`，其余为 0。
 - **FR-UC5-04（应该）** 摄取回执必须给出 `rows`、`quality_flag` 计数、`issues` 列表与 `raw_id`，以便定位原始 CSV 行。
+- **FR-UC5-05（必须）** 严格模式为默认（请求体 `strict` 缺省为 `true`）；拒收时 HTTP 400，且原始报文仍必须先写入 `raw_events` 留档，错误信息包含 `raw_id` 便于追溯。
+- **FR-UC5-06（必须）** 同一 `event_id` 重复摄取必须整体替换 `events` 中的派生行（保持 40 行），不得追加成 80 行；`raw_events` 保持 append-only，不因替换而删除。
 
 ## 4. 非功能性需求
 
 | 类别 | 需求 | 验收口径 |
 |---|---|---|
-| 性能 | 单机单进程，40 步预报 < 2 s；无高并发目标（数据量仅 4 场 × 40 行）。 | `python -m pytest tests -q` 49 passed；单场运行计时。 |
+| 性能 | 单机单进程，40 步预报 < 2 s；无高并发目标（数据量仅 4 场 × 40 行）。 | `python -m pytest tests -q` 72 passed；单场 40 步实测 0.0036 s。 |
 | 可用性 | `GET /health` 必须返回 `{status,version,db,ts}`，`db=ok` 表示 SQLite 可执行 `SELECT 1`。 | Compose 每 30 s 探活，5 s 超时，连续 5 次失败才 unhealthy。 |
-| 安全权限 | 签发仅 validator/admin；其余角色 403。签名用 HMAC-SHA256，开发默认密钥仅本地使用，生产由 `QINGHE_SIGN_KEY` 覆盖。 | 契约测试覆盖 403 路径；`signature.txt` 存在且一致。 |
+| 安全权限 | 签发仅 validator/admin；其余角色 403。签名用 HMAC-SHA256，开发默认密钥仅本地使用，生产由 `QINGHE_SIGN_KEY` 覆盖。**角色由请求体自声明，系统本身不做身份认证**（教学简化，见 6.3）。 | 契约测试覆盖 403 路径；`signature.txt` 存在且一致。 |
 | 审计留痕 | 原始报文与审计日志 append-only；快照含参数/配置指纹与 Python、依赖指纹。 | 触发器拒绝 UPDATE/DELETE；replay `identical=true`。 |
-| 可维护性 | 配置全部外置（basin/mechanics/schemes/params）；核心为 4 个纯函数集合，参数只读、状态显式传入传出。 | 核心不 import I/O；新增流域不改核心代码。 |
+| 可维护性 | 配置全部外置（basin/mechanics/schemes/params），含换算系数 `u_conv` 与河道演算时段长 `dt_h`；核心为 4 个纯函数集合，参数只读、状态显式传入传出。 | 核心不 import I/O；新增流域不改核心代码；改 `dt_h` 后率定与预报同步生效（单测覆盖注入路径）。 |
 | 可移植性 | Dockerfile + compose.yaml 可解析；UTF-8 无 BOM 文本；中文输出固定 `PYTHONUTF8=1`。 | `docker compose config` 通过；ruff/flake8 干净。 |
 
 ## 5. 外部接口（REST 契约）
@@ -128,6 +132,8 @@
 
 系统分为五层：数据接入/QC → 仓储/SQLite → 模型服务 → 应用层 → FastAPI 与导出。核心计算只依赖传入的参数与状态，所有 I/O 在仓储与服务层完成。
 
+层间唯一的数据入口是 `src/service/pipeline.py:load_event_frame()`：预报取输入时优先读 `events` 表（已过六类质控），表内无该场次才回退原始 CSV 并当场严格质控，两条路径都会校验时间轴严格 6 h 且无空值，来源写入快照 `manifest.json` 的 `input_source`。因此质控不是旁挂流程，而是预报的必经前置。
+
 ### 6.2 选型理由（务实口径）
 
 - **SQLite 而非 PostgreSQL**：真实数据量是 4 场 × 40 行、6 个站点、单文件库，且部署目标是单机值班环境。SQLite 零运维、单文件备份、事务足够；仓储层接口抽象（`ForecastRepository`）是为了隔离 SQL、便于单测与未来替换存储，而不是为高并发横向扩展。
@@ -137,33 +143,37 @@
 
 ### 6.3 边界与已知限制
 
-容器崩溃期间不提供服务，恢复依赖 `restart: unless-stopped` 与人工巡检；slim 镜像缺中文字体会回退 DejaVu Sans，PNG/SVG 仍可生成但中文标题可能显示方框；宿主数据库的快照路径为 Windows 绝对路径，不应直接拷入容器长期使用。
+容器崩溃期间不提供服务，恢复依赖 `restart: unless-stopped` 与人工巡检；容器以非 root（uid 10001）运行，沿用旧版本创建的命名卷需先修正属主（见运维手册 1.5）；**系统无身份认证**：`role` 由请求体自声明，任何人都能填 `validator` 完成签发，因此只能用于教学演示，生产部署必须在网关层完成认证与授权；slim 镜像缺中文字体会回退 DejaVu Sans，PNG/SVG 仍可生成但中文标题可能显示方框；宿主数据库的快照路径为 Windows 绝对路径，不应直接拷入容器长期使用。
 
 ## 7. 用例图
 
+Mermaid 没有独立的 UML 用例图类型，此处用 `flowchart` 表达同一套语义：圆角节点为用例，矩形为参与者，实线为关联，虚线箭头标注 `<<include>>` / `<<extend>>`。
+
 ```mermaid
-usecaseDiagram
-    actor Forecaster as 值班预报员
-    actor Validator as 值班长
-    actor Admin as 系统管理员
-    actor Scheduler as 定时任务
-    usecase UC1 as UC1 一键与定时预报
-    usecase UC2 as UC2 签发预报
-    usecase UC3 as UC3 留痕与重放
-    usecase UC4 as UC4 方案管理
-    usecase UC5 as UC5 数据入库质控
-    Forecaster --> UC1
-    Forecaster --> UC5
-    Validator --> UC2
-    Validator --> UC3
-    Admin --> UC4
-    Scheduler --> UC1
-    UC1 ..> UC5 : <<include>>
-    UC2 ..> UC1 : <<include>>
-    UC2 ..> UC3 : <<include>>
-    UC4 ..> UC3 : <<extend>>
-    UC3 ..> UC4 : <<extend>>
+flowchart LR
+    A1[值班预报员]
+    A2[值班长]
+    A3[系统管理员]
+    A4[定时任务]
+    UC1([UC1 一键与定时预报])
+    UC2([UC2 签发预报])
+    UC3([UC3 留痕与重放])
+    UC4([UC4 方案管理])
+    UC5([UC5 数据入库质控])
+    A1 --- UC1
+    A1 --- UC5
+    A2 --- UC2
+    A2 --- UC3
+    A3 --- UC4
+    A4 --- UC1
+    UC1 -.->|<<include>>| UC5
+    UC2 -.->|<<include>>| UC1
+    UC2 -.->|<<include>>| UC3
+    UC4 -.->|<<extend>>| UC3
+    UC3 -.->|<<extend>>| UC4
 ```
+
+关系说明：预报必须以“数据已入库且通过质控”为前提，故 UC1 `<<include>>` UC5；签发必须先有可签发的预报结果、且必须留痕，故 UC2 `<<include>>` UC1 与 UC3。方案管理在留痕之外可选地记录方案变更，重放在留痕之外可选地校验方案切换后的可复现性，两向均为 `<<extend>>`（可选扩展，不是必经路径）。
 
 ## 8. 数据流图
 
@@ -258,7 +268,7 @@ flowchart LR
 | 存储 | 内容 | 关键字段 | 约束 |
 |---|---|---|---|
 | D1 `raw_events` | 原始报文 | `id`、`event_id`、`received_at`、`source_uri`、`sha256`、`payload_text`、`quality_flag`、`issues_json` | append-only，触发器禁止 UPDATE/DELETE |
-| D2 `events` | 质控后逐时段数据 | `timestamp`、`station_rain_json`、`areal_p`、`em`、`q_obs`、`thiessen_recalc`、`quality_flag`、`raw_id` | 6 h 间隔，`quality_flag` 0/1 |
+| D2 `events` | 质控后逐时段数据 | `timestamp`、`station_rain_json`、`areal_p`、`em`、`q_obs`、`thiessen_recalc`、`quality_flag`、`raw_id` | 6 h 间隔，`quality_flag` 0/1；同一 `event_id` 重复摄取整体替换 |
 | D3 `schemes` | 预报方案 | `scheme_id` 主键、`model_version`、`param_version`、`basin_config`、`active` | 同时最多一个 `active=1` |
 | D4 `forecasts` | 预报登记 | `forecast_id` 主键、`event_id`、`scheme_id`、`status`、`dc`、`rmse`、`peak_error`、`time_error`、`warnings_json`、`snapshot_id` | status 为 success/failed/queued |
 | D5 `snapshots` | 快照登记 | `snapshot_id` 主键、`forecast_id`、`dir_path`、`input_sha256`、`param_sha256`、`signature`、`replay_ok` | 与五件套一一对应 |
@@ -281,7 +291,7 @@ flowchart LR
 |---|---|---|
 | `input.csv` | UTF-8 BOM CSV | 该场预报输入（面雨量、蒸发、初始状态所需列） |
 | `initial_state.json` | JSON | 7 状态初值 `WU/WL/WD/S/QS/QI/QG` |
-| `manifest.json` | JSON | 方案、参数与配置 SHA256、操作人、UTC+8 时间、Python 版本、requirements 指纹 |
+| `manifest.json` | JSON | 方案、参数与配置 SHA256、输入来源 `input_source`（events 表 / 原始 CSV 经质控）、操作人、UTC+8 时间、Python 版本、requirements 指纹 |
 | `result.json` | JSON | 过程线、DC/RMSE/峰值误差、告警列表 |
 | `signature.txt` | TEXT | HMAC-SHA256 签名，用于 replay 一致性校验 |
 
@@ -470,8 +480,8 @@ flowchart TD
 
 | 用例 | 对应需求 | 验收证据 |
 |---|---|---|
-| UC1 | FR-UC1-01 ～ 06 | 单测与 e2e；event4 DC = 0.999053 ≥ 0.85；单场 < 2 s |
+| UC1 | FR-UC1-01 ～ 07 | 单测与 e2e；event4 DC = 0.999053 ≥ 0.85；单场 < 2 s；整场闭合残差 1e-13 量级且两类注入缺陷均可触发 |
 | UC2 | FR-UC2-01 ～ 04 | 契约测试 403 路径；签发回执与 `signature.txt` |
 | UC3 | FR-UC3-01 ～ 04 | replay `identical=true`、`max_abs_diff=0.0`；触发器与审计查询 |
 | UC4 | FR-UC4-01 ～ 04 | 方案接口契约测试；切换无需重启 |
-| UC5 | FR-UC5-01 ～ 04 | 六类质控单测；泰森 atol = 0.2 mm；quality_flag 标记 |
+| UC5 | FR-UC5-01 ～ 06 | 六类质控单测；泰森 atol = 0.2 mm；严格模式 400 且 events 表零写入；重复摄取后仍 40 行；quality_flag 标记 |

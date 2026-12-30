@@ -94,7 +94,12 @@ class Repository:
             return int(cur.lastrowid)
 
     def insert_event_rows(self, event_id: str, rows: list[dict], raw_id: int) -> int:
-        """批量入库；行字典既可用英文列名，也可用采集端的中文列名。"""
+        """按场次整体替写逐时段数据；行字典既可用英文列名，也可用中文列名。
+
+        ``events`` 是派生表，重复摄取同一场次时先清空该场次再写入，保证
+        "一场 40 行"的假设不被重复导入破坏；原始报文另存 ``raw_events``
+        （append-only），不会被这里删除。
+        """
         payload: list[tuple[Any, ...]] = []
         for row in rows:
             station = _first(row, "station_rain_json", "station_rain")
@@ -113,10 +118,10 @@ class Repository:
                     raw_id,
                 )
             )
-        if not payload:
-            return 0
         with self._conn:
-            self._conn.executemany(_EVENT_INSERT_SQL, payload)
+            self._conn.execute("DELETE FROM events WHERE event_id = ?", (event_id,))
+            if payload:
+                self._conn.executemany(_EVENT_INSERT_SQL, payload)
         return len(payload)
 
     def get_event_rows(self, event_id: str) -> list[dict]:

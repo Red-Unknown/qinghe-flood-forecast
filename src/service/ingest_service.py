@@ -1,4 +1,11 @@
-"""事件摄取：读取 CSV、质控插补、泰森重算并写入原始报文与逐时记录。"""
+"""事件摄取：归档原始报文、执行质控、把合格行替写入逐时段表。
+
+入库语义分开处理两类数据：
+- ``raw_events`` 是原始报文档案，任何一次提交都追加留档（含被拒收的那次），
+  由数据库触发器保证只增不改；
+- ``events`` 是按场次派生的逐时段表，同一场次重复摄取时整体替换，避免重复
+  导入把 40 行写成 80 行、让预报算出一份静默错误的过程线。
+"""
 from __future__ import annotations
 
 import hashlib
@@ -17,12 +24,23 @@ from .replay_core import LazyRepository, json_safe
 repo = LazyRepository()
 
 
-def ingest_event(event_id: str, csv_path: str) -> dict[str, Any]:
-    """摄取一场洪水数据，返回行数、质量标记分布与质控问题清单。"""
+def _active_issues(issues: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """剔除插补成功的问题，只保留必须拒收的。"""
+    return [issue for issue in issues if not issue.get("repaired")]
+
+
+def ingest_event(event_id: str, csv_path: str, strict: bool = True) -> dict[str, Any]:
+    """摄取一场洪水数据，返回行数、质量标记分布与质控问题清单。
+
+    ``strict=True``（默认）时，除"短时缺测已插补"外任何质控问题都拒绝入表，
+    原始报文仍先归档，并在错误信息里给出行号定位；``strict=False`` 供排查
+    使用，问题行被剔除、其余行入库。
+    """
     raw_df = read_event_csv(csv_path)
-    clean_df, issues, _ = validate_event(
-        raw_df, strict=False, cfg=load_mechanics_config()
-    )
+    mech_cfg = load_mechanics_config()
+    # 始终以 strict=False 运行，先拿到完整问题清单再决定是否拒收；
+    # 这样被拒收的报文也能连同 issues_json 一起留档。
+    clean_df, issues, _ = validate_event(raw_df, strict=False, cfg=mech_cfg)
 
     payload_bytes = Path(csv_path).read_bytes()
     payload_text = payload_bytes.decode("utf-8-sig")
@@ -40,6 +58,13 @@ def ingest_event(event_id: str, csv_path: str) -> dict[str, Any]:
         raw_quality_flag,
         json.dumps(json_safe(issues), ensure_ascii=False, sort_keys=True),
     )
+
+    blocking = _active_issues(issues)
+    if strict and blocking:
+        raise ValueError(
+            f"数据校验未通过，共 {len(blocking)} 处问题（原始报文已留档 raw_id={raw_id}）：\n"
+            + "\n".join(issue["message"] for issue in blocking)
+        )
 
     station_columns = [col for col in clean_df.columns if col.startswith("P_")]
     recomputed = areal_rainfall(clean_df, cfg=load_basin_config())

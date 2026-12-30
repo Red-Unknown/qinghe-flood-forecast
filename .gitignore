@@ -15,8 +15,8 @@ data/db/
 data/snapshots/
 data/exports/
 data/schemes/
-figures/*.png
-figures/*.svg
+
+# 注意：figures/ 下的 png/svg 是交付物（REPORT 与 README 直接引用），不进忽略列表。
 
 # OS
 .DS_Store

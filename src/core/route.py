@@ -14,6 +14,8 @@ import numpy as np
 from .water_balance import _require
 
 DEFAULT_U_CONV = 2000.0 / (3.6 * 6.0)
+# 教学版数据包的时段长；仅在调用方未从 basin 配置注入时回退使用。
+DEFAULT_DT_H = 6.0
 
 
 def resolve_u_conv(prm: Mapping[str, Any], u_conv: float | None = None) -> float:

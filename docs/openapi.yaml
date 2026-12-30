@@ -60,6 +60,7 @@ paths:
             example:
               event_id: event1
               csv_path: tests/data/event1_正常.csv
+              strict: true
       responses:
         '201':
           description: 摄取成功
@@ -69,12 +70,18 @@ paths:
                 $ref: '#/components/schemas/IngestResult'
               example:
                 event_id: event1
-                rows: 28
-                quality_flag: {0: 27, 1: 1}
-                issues: [{code: NEGATIVE_Q, message: 第 9 行流量为负, row: 9}]
+                rows: 40
+                quality_flag: {'0': 40, '1': 0}
+                issues: []
                 raw_id: 1
         '400':
-          $ref: '#/components/responses/BadRequest'
+          description: 严格模式下质控未通过；原始报文已留档 raw_id
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPError'
+              example:
+                detail: "数据校验未通过，共 1 处问题（原始报文已留档 raw_id=7）：\nP_溪口(mm) 出现物理上不可能的负值 -999.0"
         '404':
           $ref: '#/components/responses/NotFound'
         '422':
@@ -533,21 +540,33 @@ components:
       properties:
         event_id: {type: string, minLength: 1, description: 场次编号, example: event1}
         csv_path: {type: string, minLength: 1, description: CSV 路径, example: tests/data/event1_正常.csv}
+        strict: {type: boolean, default: true, description: 严格模式：除短时缺测插补外任何质控问题都拒绝入表}
     IngestResult:
       type: object
       required: [event_id, rows, quality_flag, issues, raw_id]
       properties:
         event_id: {type: string, example: event1}
-        rows: {type: integer, example: 28}
+        rows: {type: integer, example: 40, description: 实际写入 events 的行数}
         quality_flag:
           type: object
+          description: 质量标记分布，0 为实测、1 为短时缺测插补
           additionalProperties: {type: integer}
-          example: {0: 27, 1: 1}
+          example: {'0': 40, '1': 0}
         issues:
           type: array
-          items: {type: object}
-          example: [{code: NEGATIVE_Q, message: 第 9 行流量为负, row: 9}]
-        raw_id: {type: integer, example: 1}
+          description: 质控问题清单；严格模式下非空即代表已拒收
+          items:
+            type: object
+            required: [type, row, column, value, message]
+            properties:
+              type: {type: string, enum: [missing, negative, unordered, interval, thiessen, duplicate]}
+              row: {type: integer, nullable: true, description: 原始 CSV 中的行序（0 起）}
+              column: {type: string, nullable: true, example: 'P_溪口(mm)'}
+              value: {description: 触发问题的原始取值, nullable: true, example: -999.0}
+              message: {type: string, example: 'P_溪口(mm) 出现物理上不可能的负值 -999.0'}
+              repaired: {type: boolean, description: 仅缺测插补成功时为 true}
+          example: []
+        raw_id: {type: integer, example: 1, description: raw_events 中的归档编号}
     ForecastCreateRequest:
       type: object
       required: [event_id]

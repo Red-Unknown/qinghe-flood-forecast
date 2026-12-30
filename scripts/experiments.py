@@ -68,14 +68,14 @@ def load_calibration_events(cfg: dict) -> list[dict]:
 
 
 def local_run(
-    prm: dict[str, float], events: list[dict], u_conv: float
+    prm: dict[str, float], events: list[dict], u_conv: float, dt_h: float
 ) -> tuple[np.ndarray, np.ndarray]:
     """在率定场次上返回各场 DC 与模拟洪峰。"""
     dcs: list[float] = []
     peaks: list[float] = []
     for event in events:
         q_sim = simulate(
-            event["p"], event["em"], prm, event["state0"], u_conv=u_conv
+            event["p"], event["em"], prm, event["state0"], u_conv=u_conv, dt_h=dt_h
         ).Q
         dcs.append(float(dc_coefficient(event["q"], q_sim)))
         peaks.append(float(np.max(q_sim)))
@@ -85,10 +85,11 @@ def local_run(
 def hydrographs(cfg: dict, prm: dict[str, float]) -> None:
     """绘制四场洪水过程线（雨量柱 + 实测/模拟流量）。"""
     u_conv = float(cfg["basin"]["u_conv"])
+    dt_h = float(cfg["basin"]["dt_h"])
     panels: list[tuple[str, dict, np.ndarray]] = []
     for event in load_calibration_events(cfg):
         q_sim = simulate(
-            event["p"], event["em"], prm, event["state0"], u_conv=u_conv
+            event["p"], event["em"], prm, event["state0"], u_conv=u_conv, dt_h=dt_h
         ).Q
         panels.append((event["id"], event, np.asarray(q_sim)))
     for event_id in cfg["data_source"]["validation"]:
@@ -123,10 +124,11 @@ def hydrographs(cfg: dict, prm: dict[str, float]) -> None:
 def metrics_table(cfg: dict, prm: dict[str, float]) -> list[dict]:
     """生成四场次精度表。"""
     u_conv = float(cfg["basin"]["u_conv"])
+    dt_h = float(cfg["basin"]["dt_h"])
     rows: list[dict] = []
     for event in load_calibration_events(cfg):
         q_sim = simulate(
-            event["p"], event["em"], prm, event["state0"], u_conv=u_conv
+            event["p"], event["em"], prm, event["state0"], u_conv=u_conv, dt_h=dt_h
         ).Q
         rows.append({"event": event["id"], **event_metrics(event["q"], np.asarray(q_sim))})
     for event_id in cfg["data_source"]["validation"]:
@@ -143,9 +145,10 @@ def metrics_table(cfg: dict, prm: dict[str, float]) -> list[dict]:
 def sensitivity(cfg: dict, prm: dict[str, float], events: list[dict]) -> None:
     """逐参数 ±10% 扰动，样本内比较 DC 与洪峰变化。"""
     u_conv = float(cfg["basin"]["u_conv"])
+    dt_h = float(cfg["basin"]["dt_h"])
     spec = yaml.safe_load((PROJECT_ROOT / MAIN_PARAMS).read_text(encoding="utf-8"))
     ranges = spec["ranges"]
-    baseline_dcs, baseline_peaks = local_run(prm, events, u_conv)
+    baseline_dcs, baseline_peaks = local_run(prm, events, u_conv, dt_h)
     base_dc = float(baseline_dcs.mean())
     base_peak = float(baseline_peaks.mean())
     rows: list[dict] = []
@@ -154,7 +157,7 @@ def sensitivity(cfg: dict, prm: dict[str, float], events: list[dict]) -> None:
             trial = dict(prm)
             lo, hi = ranges[key]
             trial[key] = float(np.clip(prm[key] * (1.0 + factor), lo, hi))
-            dcs, peaks = local_run(trial, events, u_conv)
+            dcs, peaks = local_run(trial, events, u_conv, dt_h)
             rows.append(
                 {
                     "param": key,
@@ -191,13 +194,13 @@ def sensitivity(cfg: dict, prm: dict[str, float], events: list[dict]) -> None:
     print("已写出 sensitivity.csv / sensitivity.png")
 
 
-def equifinality(cfg: dict, events: list[dict], u_conv: float) -> None:
+def equifinality(cfg: dict, events: list[dict], u_conv: float, dt_h: float) -> None:
     """比较主参数集与异参同效参数集的样本内及盲评表现。"""
     validation_ids = list(cfg["data_source"]["validation"])
     rows: list[dict] = []
     for label, rel_path in (("calib-v1", MAIN_PARAMS), ("calib-v1-alt", ALT_PARAMS)):
         prm = load_params(rel_path)
-        dcs, _ = local_run(prm, events, u_conv)
+        dcs, _ = local_run(prm, events, u_conv, dt_h)
         blind = evaluate_event(validation_ids[0], prm, cfg)
         rows.append(
             {
@@ -251,11 +254,12 @@ def main() -> None:
     prm = load_params(MAIN_PARAMS)
     events = load_calibration_events(cfg)
     u_conv = float(cfg["basin"]["u_conv"])
+    dt_h = float(cfg["basin"]["dt_h"])
 
     hydrographs(cfg, prm)
     metrics_table(cfg, prm)
     sensitivity(cfg, prm, events)
-    equifinality(cfg, events, u_conv)
+    equifinality(cfg, events, u_conv, dt_h)
     print("全部实验产物已写入 figures/")
 
 

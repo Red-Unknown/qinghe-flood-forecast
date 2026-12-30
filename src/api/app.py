@@ -136,14 +136,14 @@ def health() -> dict[str, Any]:
     "/api/v1/ingest",
     status_code=201,
     responses={
-        400: {"description": "数据校验失败（ValueError）"},
+        400: {"description": "数据校验失败（ValueError），原始报文已留档"},
         404: {"description": "CSV 文件不存在（FileNotFoundError）"},
     },
     tags=["ingestion"],
     summary="摄取场次 CSV 并入库",
 )
 def ingest(payload: IngestRequest) -> dict[str, Any]:
-    return ingest_event(payload.event_id, payload.csv_path)
+    return ingest_event(payload.event_id, payload.csv_path, payload.strict)
 
 
 @app.post(

@@ -45,7 +45,12 @@ def test_calibrate_objective_never_opens_blind_event(monkeypatch, params):
     events = calibrate.load_calibration_events(cfg)
     assert [event["id"] for event in events] == ["event1", "event2", "event3"]
     vector = np.array([params[name] for name in calibrate.PARAM_NAMES], dtype=float)
-    score = calibrate.objective(vector, events, float(cfg["basin"]["u_conv"]))
+    score = calibrate.objective(
+        vector,
+        events,
+        float(cfg["basin"]["u_conv"]),
+        float(cfg["basin"]["dt_h"]),
+    )
     assert np.isfinite(score)
 
 

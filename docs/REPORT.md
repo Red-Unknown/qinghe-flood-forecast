@@ -14,6 +14,8 @@
 
 **线性水库 + 马斯京根**：地表、壤中、地下分别用消退系数 CS、CI、CG 的线性水库汇流（v2 地表由单位线改为线性水库），换算系数 `U_CONV = F/(3.6·Δt) = 92.592592`（数据包中的 92.6 是显示取整，不可用于计算）。三水源出流相加得 Q_in，再经马斯京根 (KE, X) 演算至青河水文站；系数满足 `C0 + C1 + C2 = 1`，否则抛 ValueError。
 
+**整场闭合校验**：逐时段式与状态更新式同源（残差恒为 0，实测四场共 160 个时段最大 1.4e-14，全是浮点舍入），只能发现算式漂移。因此在 `simulate()` 收尾处再汇总一次整场账目：`Σ(P−E) − Σ(RS+RI+RG) − ΔW − ΔS + IM·ΣPE⁺ − Σ截断 = 0`，用三水源实际出流对账，把"土壤库 → 自由水库 → 三水源"整条链串起来。四场实测残差为 1e-13 量级；单测对"三水源出流整体乘 0.99"和"自由水蓄量不跨时段更新"两种注入缺陷都能触发断言（后者必须用 ΔS≠0 的初始参数集才可见——率定参数下 S 首末都等于 SM，ΔS=0 会让这类错误隐形）。
+
 **水量平衡断言设计**：逐时段检查两条恒等式——土壤库 `|(P−E−R_perm−W_over) − (W1−W0) − trunc_W| < 1e-6·max(P, 1.0)`，自由水 `|R_perm − (RS+RI+RG) − (S1−S0) − trunc_S| < 1e-6·max(R_perm, 1.0)`。截断是合法行为，必须先从残差扣除再按相对容差判定，并用 `WaterBalanceWarning` 单独记账；这样既能抓住真实的质量守恒错误，又不会把正常截断误报为失败。
 
 ## 2. 率定与检验结果
@@ -81,17 +83,18 @@ flowchart LR
 
 **模块实现小结（M1～M5）**：
 
-- **M1 数据接入与仓储**：`src/ingestion/{reader,qc,thiessen}.py` 解析 `utf-8-sig` CSV、执行六类质控；`src/repository/{db,repo,schema.sql}` 建 7 张表（raw_events、events、schemes、forecasts、snapshots、audit_log、alerts），raw_events 与 audit_log 有 append-only 触发器。
+- **M1 数据接入与仓储**：`src/ingestion/{reader,qc,thiessen}.py` 解析 `utf-8-sig` CSV、执行六类质控；`src/repository/{db,repo,schema.sql}` 建 7 张表（raw_events、events、schemes、forecasts、snapshots、audit_log、alerts），raw_events 与 audit_log 有 append-only 触发器。严格模式默认开启：除短时缺测插补外任何问题都拒绝入表（HTTP 400，原始报文仍先留档并回传 `raw_id`）；同一场次重复摄取整体替换 `events` 行，不会把 40 行写成 80 行。
+- **M1→M2 输入装配**：`src/service/pipeline.py:load_event_frame()` 是质控与预报之间唯一入口——优先消费 `events` 表，库中无该场次才回退原始 CSV 并当场严格质控，两条路径都复核 6 h 等间隔与非空值；来源写进快照 `manifest.json` 的 `input_source`，签发时能看出这次预报用的是哪一份数据。
 - **M2 模型服务与快照**：`src/service/{forecast,snapshot,replay_core}.py` 调用核心 simulate，落盘五件套 `input.csv`、`initial_state.json`、`manifest.json`、`result.json`、`signature.txt`，并用 HMAC-SHA256 签名。
 - **M3 API 与导出**：`src/api/{app,deps,schemas}.py` 暴露 14 个操作，`GET /health`、`POST /api/v1/ingest`、`POST /api/v1/forecasts`、`GET /api/v1/forecasts/{forecast_id}`、`GET /api/v1/forecasts`、`GET /api/v1/forecasts/{forecast_id}/hydrograph.png`、`GET /api/v1/forecasts/{forecast_id}/hydrograph.svg`、`GET /api/v1/forecasts/{forecast_id}/result.json`，契约冻结在 `docs/openapi.yaml`。
-- **M4 签发、重放与审计**：`src/service/issuer.py` 实施 validator/admin 角色校验（否则 403）、签发与重放；实测 replay `identical=True`、`max_abs_diff=0.0`；审计条目通过 `GET /api/v1/forecasts/{forecast_id}/audit` 读取。
+- **M4 签发、重放与审计**：`src/service/issuer.py` 实施 validator/admin 角色校验（否则 403）、签发与重放；实测 replay `identical=True`、`max_abs_diff=0.0`；审计条目通过 `GET /api/v1/forecasts/{forecast_id}/audit` 读取。越限判定由 `src/service/alerts.py` 按 `configs/basin.yaml` 的 500/900 m³/s 阈值给出 P1/P0 级别，写 `alerts` 表并并入 `warnings`。
 - **M5 方案管理与运行支撑**：`src/service/{scheme,scheduler}.py` 支持方案热切换（无需重启）与 APScheduler 每 300 秒巡检 queued 预报；`configs/`、`params/` 外置全部阈值与参数；Dockerfile、compose.yaml、CI 工作流完成交付。
 
 **快照/重放/审计机制**：快照的 manifest 记录参数与配置 SHA256、操作人、UTC+8 时间、Python 版本与依赖指纹；signature.txt 保存 HMAC-SHA256 签名。重放按快照登记重新读取输入与参数，要求结果与 `result.json` 逐值一致（实测最大绝对差 0.0）。签发与重放都向 append-only 的 audit_log 追加记录，形成“谁在何时用什么参数发布了什么结果”的可追溯链。
 
 ## 6. 测试覆盖率与 CI 门禁
 
-`python -m pytest tests -q` 实测 **49 passed**。构成：30 个单元测试（纯函数、水量平衡、指标、配置、质控、汇流守恒）、7 个契约/端到端测试，其余 12 项为黄金回归与检验场次隔离守卫相关测试。黄金回归 `python tests/regression.py` 对四场洪水重考，DC 相对黄金基线偏差均为 **0.000000**，参数指纹一致。隔离守卫 `python scripts/check_event4_isolation.py` 检查率定白名单仅 event1～3，且率定/核心/服务源码未出现检验场次字面量。
+`python -m pytest tests -q` 实测 **72 passed**。构成：49 个单元测试（纯函数、逐时段与整场水量平衡、指标、配置、质控、汇流守恒、输入装配、调度巡检复用编号、越限分级、`dt_h` 注入）、11 个契约/端到端测试，其余 12 项为黄金回归与检验场次隔离守卫相关测试。黄金回归 `python tests/regression.py` 对四场洪水重考，DC 相对黄金基线偏差均为 **0.000000**，参数指纹一致。隔离守卫 `python scripts/check_event4_isolation.py` 检查率定白名单仅 event1～3，且率定/核心/服务源码未出现检验场次字面量。
 
 静态检查：`python -m ruff check .` → All checks passed；`python -m flake8 src tests --max-line-length=100` → clean。契约对齐：`python scripts/check_openapi.py` 通过（12 paths / 14 operations）。新增文档守门：`scripts/check_mermaid.py` 与 `scripts/check_docs.py` 均以退出码 0 通过。
 
@@ -100,7 +103,7 @@ CI 位于 `.github/workflows/ci.yml`，在 push 与 pull_request 上触发，顺
 证据占位（提交前替换为真实截图）：
 
 - `[此处粘贴 CI Actions 通过截图]`
-- `[此处粘贴 ruff 与 pytest 49 passed 截图]`
+- `[此处粘贴 ruff 与 pytest 72 passed 截图]`
 - `[此处粘贴黄金回归与隔离守卫通过截图]`
 
 ## 7. Docker 验证状态
@@ -115,13 +118,13 @@ docker compose ps
 docker compose exec api python -c "import urllib.request;print(urllib.request.urlopen('http://localhost:8000/health',timeout=3).read().decode())"
 ```
 
-期望 `/health` 返回 `status=ok`、`db=ok`。已知限制：slim 镜像未安装中文字体，matplotlib 回退 DejaVu Sans，PNG/SVG 可生成但中文标注可能显示方框；镜像内不烘入宿主数据库与快照，首次启动由 `open_repository()` 自动建库。
+期望 `/health` 返回 `status=ok`、`db=ok`。已知限制：slim 镜像未安装中文字体，matplotlib 回退 DejaVu Sans，PNG/SVG 可生成但中文标注可能显示方框；镜像内不烘入宿主数据库与快照，首次启动由 `open_repository()` 自动建库。容器以非 root（uid 10001）运行，若沿用旧版本 root 创建的命名卷需先修正属主，否则 `/health` 会报 `db=error`（步骤见运维手册 1.5）。
 
 ## 8. 个人分工（示例角色，提交前替换）
 
 - **模型与算法**：实现 `src/core/{evapotranspire,runoff,split_sources,route,simulate,water_balance,metrics,types,config}.py`；完成 `scripts/{calibrate,baseline,experiments}.py` 与 `src/cli/evaluate.py`；产出 `figures/` 全部图表与 `params/qinghe/calib-v1.yaml`。
 - **数据与后端**：实现 `src/ingestion/*`、`src/repository/{db,repo,schema.sql}`、`src/service/{forecast,scheme,ingest_service,snapshot,replay_core,issuer,scheduler}.py`、`src/api/*`；维护 `configs/*` 与 `docs/openapi.yaml` 对齐。
-- **测试与质量**：编写 `tests/unit/*`、`tests/contract/*`、`tests/e2e/*`、`tests/regression/*`、`tests/test_event4_isolation.py`；维护 `.github/workflows/ci.yml` 与 `scripts/check_event4_isolation.py`，执行 49 项测试与静态检查。
+- **测试与质量**：编写 `tests/unit/*`、`tests/contract/*`、`tests/e2e/*`、`tests/regression/*`、`tests/test_event4_isolation.py`；维护 `.github/workflows/ci.yml` 与 `scripts/check_event4_isolation.py`，执行 72 项测试与静态检查。
 - **文档与部署**：编写 `README.md`、`docs/SRS.md`、`docs/REPORT.md`、`docs/OPS_MANUAL.md`；维护 `scripts/{check_openapi,check_mermaid,check_docs}.py`、`Dockerfile`、`compose.yaml` 与截图证据。
 
 ## 9. 工程复盘
@@ -136,6 +139,7 @@ docker compose exec api python -c "import urllib.request;print(urllib.request.ur
 
 - 16 维率定：差分进化配合局部精化、两组种子对照、样本内 DC 差 0.000009 的异参同效现象，提醒我们不能把参数当真值；最终用快照固化参数指纹来消解复现风险。
 - 异步模式的线程安全：后台任务与 300 秒巡检共享数据库与仓储连接，需要统一通过仓储接口访问并预置 `forecast_id`，避免任务令牌与结果编号不一致。
+- 质控与预报曾各自为政：预报直接读数据包 CSV，`events` 表只有写入方没有读取方，质控对真实预报链路形同虚设。改为经 `load_event_frame()` 收口、并把输入来源写进快照后，两条路径（入库 / 回退 CSV）在同场次上的 DC 完全一致，回归基线未受影响。
 - Docker 环境限制：daemon 不可用导致只能验证 `docker compose config`，报告中明确标注未执行项与复核命令，不把静态校验冒充实机验证。
 
 **经验教训**

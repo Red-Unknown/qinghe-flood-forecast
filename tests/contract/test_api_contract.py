@@ -1,5 +1,9 @@
-"""API 契约：健康检查、列表形状、404/403/422 错误映射与 OpenAPI 路径。"""
+"""API 契约：健康检查、摄取质控、列表形状、404/403/422 错误映射与 OpenAPI 路径。"""
 from __future__ import annotations
+
+from pathlib import Path
+
+DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 
 EXPECTED_PATHS = {
     "/health",
@@ -62,6 +66,48 @@ def test_malformed_forecast_body_returns_422(api_client):
     response = api_client.post("/api/v1/forecasts", json={"mode": "sync"})
     assert response.status_code == 422
     assert any(error["loc"][-1] == "event_id" for error in response.json()["detail"])
+
+
+def test_ingest_dirty_csv_returns_400(api_client, isolated_repo):
+    """（输入数据：含负雨量的 event1_负值.csv，默认严格模式；
+    预期结果：HTTP 400、错误信息含行号定位、events 表不写入任何行）"""
+    response = api_client.post(
+        "/api/v1/ingest",
+        json={"event_id": "event1", "csv_path": str(DATA_DIR / "event1_负值.csv")},
+    )
+    assert response.status_code == 400
+    assert "数据校验未通过" in response.json()["detail"]
+    assert isolated_repo.get_event_rows("event1") == []
+
+
+def test_ingest_non_strict_keeps_good_rows(api_client):
+    """（输入数据：同一份负值 CSV，显式 strict=false；
+    预期结果：HTTP 201、问题行被剔除后入库 39 行）"""
+    response = api_client.post(
+        "/api/v1/ingest",
+        json={
+            "event_id": "event1",
+            "csv_path": str(DATA_DIR / "event1_负值.csv"),
+            "strict": False,
+        },
+    )
+    assert response.status_code == 201
+    assert response.json()["rows"] == 39
+    assert response.json()["issues"]
+
+
+def test_ingest_normal_csv_returns_201(api_client):
+    """（输入数据：event1_正常.csv，默认严格模式；
+    预期结果：HTTP 201、40 行、质量标记全为实测、无问题清单）"""
+    response = api_client.post(
+        "/api/v1/ingest",
+        json={"event_id": "event1", "csv_path": str(DATA_DIR / "event1_正常.csv")},
+    )
+    assert response.status_code == 201
+    payload = response.json()
+    assert payload["rows"] == 40
+    assert payload["quality_flag"] == {"0": 40, "1": 0}
+    assert payload["issues"] == []
 
 
 def test_openapi_contains_contract_paths(api_client):

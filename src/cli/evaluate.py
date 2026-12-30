@@ -56,6 +56,7 @@ def simulate_event(event_id: str, prm: dict[str, float], cfg: dict | None = None
         prm,
         event["state0"],
         u_conv=float(cfg["basin"]["u_conv"]),
+        dt_h=float(cfg["basin"]["dt_h"]),
     )
     return {**event, "q_sim": np.asarray(result.Q, float)}
 

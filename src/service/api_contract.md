@@ -31,7 +31,9 @@ def get_active_scheme() -> dict | None
 
 ### `src.service.ingest_service`
 ```python
-def ingest_event(event_id: str, csv_path: str) -> dict
+def ingest_event(event_id: str, csv_path: str, strict: bool = True) -> dict
+# strict=True（默认）：除短时缺测插补外任何质控问题 -> ValueError，原始报文仍先归档
+# 同一 event_id 重复摄取整体替换 events 行（raw_events 保持 append-only）
 # 返回 {"event_id", "rows", "quality_flag": {0:int,1:int}, "issues": list[dict], "raw_id": int}
 ```
 

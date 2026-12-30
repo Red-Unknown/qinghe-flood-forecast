@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 PARAM_NAMES: tuple[str, ...] = (
@@ -44,6 +44,26 @@ class WaterBalanceWarning:
     reason: str
 
 
+@dataclass(frozen=True)
+class ClosureRecord:
+    """整场洪水的水量闭合记录（单位 mm，跨全部时段求和）。
+
+    恒等式：``inflow − runoff − soil_change − freewater_change + rim_bypass
+    − trunc_soil − trunc_free == 0``。
+    ``rim_bypass`` 是不透水面积直接产流，按模型约定不参与张力水水量平衡，
+    因此单独加回；它是本式中唯一允许存在的"口径项"。
+    """
+
+    inflow: float
+    runoff: float
+    soil_change: float
+    freewater_change: float
+    rim_bypass: float
+    trunc_soil: float
+    trunc_free: float
+    residual: float
+
+
 @dataclass
 class SimulationResult:
     """simulate() 的返回结果（键访问保持与参考实现兼容）。"""
@@ -63,6 +83,7 @@ class SimulationResult:
     state_end: dict[str, float]
     warnings: list[WaterBalanceWarning] = field(default_factory=list)
     balances: list[BalanceRecord] = field(default_factory=list)
+    closure: ClosureRecord | None = None
 
     def as_dict(self) -> dict[str, Any]:
         """返回与参考 xaj_model.simulate 兼容的字典。"""
@@ -73,6 +94,7 @@ class SimulationResult:
             "state_end": dict(self.state_end),
             "warnings": [w.__dict__ for w in self.warnings],
             "balances": [b.__dict__ for b in self.balances],
+            "closure": None if self.closure is None else asdict(self.closure),
         }
 
 
